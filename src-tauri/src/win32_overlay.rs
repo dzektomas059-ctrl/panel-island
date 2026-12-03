@@ -120,7 +120,7 @@ pub fn set_selection_fullscreen(hwnd_raw: isize, active: bool, normal_w_logical:
                     mi.rcMonitor.top,
                     w,
                     h,
-                    0u32.into(),
+                    windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0),
                 )
                 .ok();
                 set_interactive_focus(hwnd_raw, true);

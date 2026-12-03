@@ -46,8 +46,9 @@ jobs:
       - name: Install frontend dependencies & Tauri CLI
         shell: bash
         run: |
-          npm install
-          npm install --no-save @tauri-apps/cli@^2
+          rm -f package-lock.json
+          npm install --include=optional
+          npm install --no-save --include=optional @tauri-apps/cli@^2
 
       - name: Run unit tests, typecheck & Rust check
         shell: bash

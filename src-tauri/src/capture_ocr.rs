@@ -193,7 +193,11 @@ pub fn decode_qr_from_png(png_bytes: &[u8]) -> Result<String, String> {
     let img = image::load_from_memory(png_bytes)
         .map_err(|e| e.to_string())?
         .to_luma8();
-    let mut prepared = rqrr::PreparedImage::prepare(img);
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(
+        img.width() as usize,
+        img.height() as usize,
+        |x, y| img.get_pixel(x as u32, y as u32).0[0],
+    );
     let grids = prepared.detect_grids();
     if let Some(grid) = grids.into_iter().next() {
         let (_meta, content) = grid.decode().map_err(|e| format!("{e:?}"))?;

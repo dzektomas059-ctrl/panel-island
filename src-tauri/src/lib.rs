@@ -481,7 +481,7 @@ fn delete_shelf_item(state: State<AppState>, id: String) -> Result<(), String> {
 #[tauri::command]
 fn get_phone_share_session(state: State<AppState>) -> Value {
     let guard = state.phone_share.lock().ok();
-    if let Some(Some(ref ps)) = guard.as_deref() {
+    if let Some(Some(ps)) = guard.as_deref() {
         let token = ps.token.lock().map(|g| g.clone()).unwrap_or_default();
         let connected = ps.connected.lock().map(|g| *g).unwrap_or(false);
         let port = ps.port.lock().map(|g| *g).unwrap_or(0);
