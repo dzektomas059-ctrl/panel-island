@@ -360,3 +360,20 @@ export function computeIslandHitAndPull(params: {
   };
 }
 
+export function shouldHoverOpenIsland(params: {
+  insideBody: boolean;
+  expanded: boolean;
+  throughMode: boolean;
+  modalOpen: boolean;
+  hasActiveCard: boolean;
+}): boolean {
+  return (
+    params.insideBody &&
+    !params.expanded &&
+    !params.throughMode &&
+    !params.modalOpen &&
+    !params.hasActiveCard
+  );
+}
+
+

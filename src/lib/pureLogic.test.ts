@@ -15,6 +15,7 @@ import {
   resolveActivePillState,
   mergeUniqueById,
   computeIslandHitAndPull,
+  shouldHoverOpenIsland,
 } from './pureLogic';
 import type { IslandSettings } from '../types/island';
 
@@ -167,4 +168,28 @@ test('computeIslandHitAndPull detects body hit, background leave, and magnetic a
   assert.equal(farAway.pullActive, false);
   assert.equal(farAway.pullStrength, 0);
 });
+
+test('shouldHoverOpenIsland suppresses auto-expand while a live card is displayed', () => {
+  assert.equal(
+    shouldHoverOpenIsland({
+      insideBody: true,
+      expanded: false,
+      throughMode: false,
+      modalOpen: false,
+      hasActiveCard: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldHoverOpenIsland({
+      insideBody: true,
+      expanded: false,
+      throughMode: false,
+      modalOpen: false,
+      hasActiveCard: false,
+    }),
+    true
+  );
+});
+
 

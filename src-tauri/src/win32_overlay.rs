@@ -177,7 +177,7 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
         let res = RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            Some(0),
+            0,
             KEY_SET_VALUE,
             &mut hkey,
         );
@@ -189,9 +189,11 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
             let quoted = format!("\"{}\"", exe.display());
             let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
             let byte_slice = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-            RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(byte_slice))
-                .ok()
-                .map_err(|e| e.to_string())?;
+            let set_res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(byte_slice));
+            if set_res != ERROR_SUCCESS {
+                let _ = RegCloseKey(hkey);
+                return Err(format!("Failed to set Run key: {:?}", set_res));
+            }
         } else {
             let _ = RegDeleteValueW(hkey, PCWSTR(val_name.as_ptr()));
         }

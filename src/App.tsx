@@ -22,7 +22,7 @@ import {
   WeatherForecast,
 } from './types/island';
 import { resolveLocale, TRANSLATIONS } from './i18n/translations';
-import { computeIslandHitAndPull, mergeUniqueById, resolveActivePillState } from './lib/pureLogic';
+import { computeIslandHitAndPull, mergeUniqueById, resolveActivePillState, shouldHoverOpenIsland } from './lib/pureLogic';
 import { bridge, isTauriRuntime } from './lib/bridge';
 import { LiquidEdgeCanvas } from './components/LiquidEdgeCanvas';
 import { IslandSurface } from './components/IslandSurface';
@@ -155,6 +155,7 @@ export default function App() {
   const screenTimerRef = useRef<number | null>(null);
   const bodyHitRef = useRef<HTMLDivElement | null>(null);
   const pullTargetRef = useRef({ active: false, strength: 0, localX: 120 });
+  const dismissedReminderIdsRef = useRef<Set<string>>(new Set());
 
   const stateRefs = useRef({
     expanded: false,
@@ -163,6 +164,7 @@ export default function App() {
     hoverOpenDelayMs: 180,
     scalePct: 100,
     modalOpen: false,
+    hasActiveCard: false,
   });
   stateRefs.current = {
     expanded,
@@ -171,6 +173,7 @@ export default function App() {
     hoverOpenDelayMs: settings?.hoverOpenDelayMs ?? 180,
     scalePct: settings?.scalePct ?? 100,
     modalOpen: settingsOpen || commandOpen || Boolean(overlayMode),
+    hasActiveCard: Boolean(activeCard),
   };
 
   const showToast = useCallback((msg: string) => {
@@ -353,10 +356,20 @@ export default function App() {
 
       if (insideBody) {
         clearCloseTimer();
-        if (!st.expanded && !st.throughMode && hoverOpenTimerRef.current === null) {
+        if (
+          shouldHoverOpenIsland({
+            insideBody: true,
+            expanded: st.expanded,
+            throughMode: st.throughMode,
+            modalOpen: st.modalOpen,
+            hasActiveCard: st.hasActiveCard,
+          }) &&
+          hoverOpenTimerRef.current === null
+        ) {
           hoverOpenTimerRef.current = window.setTimeout(() => {
             hoverOpenTimerRef.current = null;
-            if (!stateRefs.current.throughMode && !stateRefs.current.modalOpen) {
+            const cur = stateRefs.current;
+            if (!cur.throughMode && !cur.modalOpen && !cur.hasActiveCard) {
               setExpanded(true);
             }
           }, st.hoverOpenDelayMs);
@@ -457,8 +470,14 @@ export default function App() {
   useEffect(() => {
     const id = window.setInterval(() => {
       const now = Date.now();
-      const due = reminders.find((r) => !r.completed && r.dueAt <= now && (!r.snoozedUntil || r.snoozedUntil <= now));
-      if (due && (!activeCard || activeCard.id !== due.id)) {
+      const due = reminders.find(
+        (r) =>
+          !r.completed &&
+          !dismissedReminderIdsRef.current.has(r.id) &&
+          r.dueAt <= now &&
+          (!r.snoozedUntil || r.snoozedUntil <= now)
+      );
+      if (due && (!activeCard || activeCard.payload?.reminderId !== due.id)) {
         pushLiveCard({
           type: 'reminder',
           title: due.text,
@@ -696,7 +715,7 @@ export default function App() {
   const panelWidth = 800;
   const panelHeight = 448;
   const collapsedWidth = activeCard
-    ? 420
+    ? 470
     : activePillState === 'system_load'
       ? 460
       : activePillState === 'timer'
@@ -786,7 +805,14 @@ export default function App() {
             onExpand={() => setExpanded(true)}
             onStopVoice={stopVoiceDictation}
             onStopScreenRecord={toggleScreenRecord}
-            onDismissCard={(id) => setActiveCard((c) => (c?.id === id ? null : c))}
+            onDismissCard={(id) => {
+              setActiveCard((c) => {
+                if (c?.id === id && c.type === 'reminder' && c.payload?.reminderId) {
+                  dismissedReminderIdsRef.current.add(String(c.payload.reminderId));
+                }
+                return c?.id === id ? null : c;
+              });
+            }}
             onCardAction={(card, secondary) => {
               if (card.type === 'reminder' && card.payload?.reminderId) {
                 const rid = String(card.payload.reminderId);

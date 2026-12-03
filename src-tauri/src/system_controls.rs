@@ -131,7 +131,7 @@ fn check_capability_active(cap: &str) -> bool {
     let wide: Vec<u16> = path.encode_utf16().collect();
     unsafe {
         let mut hkey = Default::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), Some(0), KEY_READ, &mut hkey)
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey)
             != ERROR_SUCCESS
         {
             return false;
@@ -147,7 +147,7 @@ fn check_capability_active(cap: &str) -> bool {
                 PWSTR(name_buf.as_mut_ptr()),
                 &mut name_len,
                 None,
-                None,
+                PWSTR::null(),
                 None,
                 None,
             ) != ERROR_SUCCESS
@@ -156,7 +156,7 @@ fn check_capability_active(cap: &str) -> bool {
             }
             idx += 1;
             let mut subkey = Default::default();
-            if RegOpenKeyExW(hkey, PCWSTR(name_buf.as_ptr()), Some(0), KEY_READ, &mut subkey)
+            if RegOpenKeyExW(hkey, PCWSTR(name_buf.as_ptr()), 0, KEY_READ, &mut subkey)
                 == ERROR_SUCCESS
             {
                 let stop_name: Vec<u16> = "LastUsedTimeStop\0".encode_utf16().collect();
@@ -189,7 +189,7 @@ fn check_capability_active(cap: &str) -> bool {
 #[cfg(windows)]
 pub fn set_windows_dark_theme(dark: bool) -> Result<(), String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
     use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD};
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
 
@@ -201,15 +201,16 @@ pub fn set_windows_dark_theme(dark: bool) -> Result<(), String> {
 
     unsafe {
         let mut hkey = Default::default();
-        RegOpenKeyExW(
+        let open_res = RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            Some(0),
+            0,
             KEY_SET_VALUE,
             &mut hkey,
-        )
-        .ok()
-        .map_err(|e| e.to_string())?;
+        );
+        if open_res != ERROR_SUCCESS {
+            return Err(format!("Failed to open Personalize key: {:?}", open_res));
+        }
         for name in ["AppsUseLightTheme\0", "SystemUsesLightTheme\0"] {
             let w: Vec<u16> = name.encode_utf16().collect();
             let _ = RegSetValueExW(hkey, PCWSTR(w.as_ptr()), 0, REG_DWORD, Some(&bytes));
