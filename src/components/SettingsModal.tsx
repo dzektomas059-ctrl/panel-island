@@ -258,7 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Right Content Area */}
         <main className="flex flex-col min-h-0">
-          <div className="flex items-center justify-between px-6 pt-5 pb-3">
+          <div data-tauri-drag-region={embeddedWindow ? '' : undefined} className="flex items-center justify-between px-6 pt-5 pb-3">
             <h2 className="text-[20px] font-semibold tracking-tight">{t.settings.sections[section]}</h2>
             <button
               type="button"

@@ -1142,7 +1142,7 @@ export default function App() {
               : 240;
   const collapsedHeight = activeCard ? 66 : 42;
 
-  // Sync window hit-test dimensions with Rust overlay thread
+  // Sync window hit-test dimensions & dynamic window size with Rust overlay thread
   useEffect(() => {
     if (!isTauri || isSettingsWindow || !settings) return;
     bridge
@@ -1150,12 +1150,14 @@ export default function App() {
         expanded,
         modalOpen: settingsOpen || commandOpen || Boolean(overlayMode),
         throughMode: settings.throughMode,
+        hasLiveCard: Boolean(activeCard),
         collapsedWidth,
         collapsedHeight,
         scalePct: settings.scalePct,
       })
       .catch(() => {});
   }, [
+    activeCard,
     collapsedHeight,
     collapsedWidth,
     commandOpen,
@@ -1167,13 +1169,30 @@ export default function App() {
     settingsOpen,
   ]);
 
+  // Allow keyboard input when CommandBar or editable inputs inside expanded Island are active
+  useEffect(() => {
+    if (!isTauri || isSettingsWindow) return;
+    if (commandOpen) {
+      bridge.setWindowInteractiveFocus(true).catch(() => {});
+    } else if (!expanded && !overlayMode) {
+      bridge.setWindowInteractiveFocus(false).catch(() => {});
+    }
+    const onFocusIn = (e: FocusEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
+        bridge.setWindowInteractiveFocus(true).catch(() => {});
+      }
+    };
+    window.addEventListener('focusin', onFocusIn);
+    return () => window.removeEventListener('focusin', onFocusIn);
+  }, [commandOpen, expanded, isSettingsWindow, isTauri, overlayMode]);
+
   if (!loaded || !settings || !controls || !audio || !activeCity) {
+    if (isTauri) {
+      return null;
+    }
     return (
-      <div
-        className={`min-h-screen flex items-center justify-center text-sm ${
-          isTauri ? 'bg-transparent text-[#F2F5FB]' : 'bg-[#08090C] text-[#F2F5FB]'
-        }`}
-      >
+      <div className="min-h-screen flex items-center justify-center text-sm bg-[#08090C] text-[#F2F5FB]">
         Загрузка Island...
       </div>
     );

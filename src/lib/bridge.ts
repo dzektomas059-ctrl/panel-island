@@ -604,6 +604,7 @@ export const bridge = {
     expanded: boolean;
     modalOpen: boolean;
     throughMode: boolean;
+    hasLiveCard?: boolean;
     collapsedWidth: number;
     collapsedHeight: number;
     scalePct: number;

@@ -116,7 +116,7 @@ const DEFAULT_SETTINGS = {
   autoStart: false,
   hideInFullscreen: true,
   peekOverFullscreen: false,
-  showInCaptures: false,
+  showInCaptures: true,
   gpuAcceleration: true,
   autoHide: false,
   throughMode: false,

@@ -22,11 +22,14 @@ struct OverlayHitState {
     modal_open: bool,
     selection_active: bool,
     through_mode: bool,
+    has_live_card: bool,
     collapsed_width: f64,
     collapsed_height: f64,
     scale_pct: f64,
     hide_in_fullscreen: bool,
     peek_over_fullscreen: bool,
+    last_win_w: i32,
+    last_win_h: i32,
 }
 
 impl Default for OverlayHitState {
@@ -36,12 +39,34 @@ impl Default for OverlayHitState {
             modal_open: false,
             selection_active: false,
             through_mode: false,
+            has_live_card: false,
             collapsed_width: 240.0,
             collapsed_height: 42.0,
             scale_pct: 100.0,
             hide_in_fullscreen: true,
             peek_over_fullscreen: false,
+            last_win_w: 300,
+            last_win_h: 96,
         }
+    }
+}
+
+fn desired_overlay_window_size(ov: &OverlayHitState) -> (i32, i32) {
+    let s = (ov.scale_pct / 100.0).clamp(0.7, 1.5);
+    if ov.modal_open {
+        (860, 540)
+    } else if ov.expanded {
+        ((850.0 * s).ceil() as i32, (496.0 * s).ceil() as i32)
+    } else if ov.has_live_card {
+        (
+            ((ov.collapsed_width.max(470.0) + 56.0) * s).ceil() as i32,
+            (196.0 * s).ceil() as i32,
+        )
+    } else {
+        (
+            ((ov.collapsed_width + 56.0).clamp(300.0, 520.0) * s).ceil() as i32,
+            ((ov.collapsed_height + 54.0).max(96.0) * s).ceil() as i32,
+        )
     }
 }
 
@@ -114,7 +139,7 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
         "autoStart": autostart_enabled,
         "hideInFullscreen": true,
         "peekOverFullscreen": false,
-        "showInCaptures": false,
+        "showInCaptures": true,
         "gpuAcceleration": true,
         "autoHide": false,
         "throughMode": false,
@@ -803,34 +828,99 @@ fn pick_screen_color(x: i32, y: i32) -> Result<capture_ocr::ColorPickResult, Str
 
 #[tauri::command]
 fn set_selection_fullscreen(app: AppHandle, state: State<AppState>, active: bool) {
-    if let Ok(mut ov) = state.overlay.lock() {
+    let (norm_w, norm_h) = if let Ok(mut ov) = state.overlay.lock() {
         ov.selection_active = active;
-    }
+        desired_overlay_window_size(&ov)
+    } else {
+        (300, 96)
+    };
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_ignore_cursor_events(false);
         if let Ok(hwnd) = win.hwnd() {
-            win32_overlay::set_selection_fullscreen(hwnd.0 as isize, active, 940, 620);
+            win32_overlay::set_selection_fullscreen(hwnd.0 as isize, active, norm_w, norm_h);
         }
     }
 }
 
 #[tauri::command]
 fn sync_island_window_state(
+    app: AppHandle,
     state: State<AppState>,
     expanded: bool,
     modal_open: bool,
     through_mode: bool,
+    has_live_card: Option<bool>,
     collapsed_width: f64,
     collapsed_height: f64,
     scale_pct: f64,
 ) {
-    if let Ok(mut ov) = state.overlay.lock() {
-        ov.expanded = expanded;
-        ov.modal_open = modal_open;
-        ov.through_mode = through_mode;
-        ov.collapsed_width = collapsed_width;
-        ov.collapsed_height = collapsed_height;
-        ov.scale_pct = scale_pct;
+    let (target_w, target_h, prev_w, prev_h, sel_active, expanding_or_modal) =
+        if let Ok(mut ov) = state.overlay.lock() {
+            ov.expanded = expanded;
+            ov.modal_open = modal_open;
+            ov.through_mode = through_mode;
+            ov.has_live_card = has_live_card.unwrap_or(false);
+            ov.collapsed_width = collapsed_width;
+            ov.collapsed_height = collapsed_height;
+            ov.scale_pct = scale_pct;
+            let (tw, th) = desired_overlay_window_size(&ov);
+            let pw = ov.last_win_w;
+            let ph = ov.last_win_h;
+            let growing = tw > pw || th > ph || ov.expanded || ov.modal_open || ov.has_live_card;
+            if growing && !ov.selection_active {
+                ov.last_win_w = tw;
+                ov.last_win_h = th;
+            }
+            (tw, th, pw, ph, ov.selection_active, growing)
+        } else {
+            return;
+        };
+
+    if sel_active {
+        return;
+    }
+
+    if target_w == prev_w && target_h == prev_h {
+        return;
+    }
+
+    if expanding_or_modal {
+        if let Some(win) = app.get_webview_window("main") {
+            if let Ok(hwnd) = win.hwnd() {
+                win32_overlay::resize_and_center_top(hwnd.0 as isize, target_w, target_h);
+            }
+        }
+    } else {
+        // Wait for CSS/SVG collapse spring (~340ms) before physically shrinking window back to pill size;
+        // meanwhile the 25ms hit-test thread already keeps the outer transparent area click-through.
+        let app_c = app.clone();
+        let ov_arc = state.overlay.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(340));
+            let maybe_size = if let Ok(mut ov) = ov_arc.lock() {
+                if !ov.selection_active && !ov.expanded && !ov.modal_open && !ov.has_live_card {
+                    let (cw, ch) = desired_overlay_window_size(&ov);
+                    if cw != ov.last_win_w || ch != ov.last_win_h {
+                        ov.last_win_w = cw;
+                        ov.last_win_h = ch;
+                        Some((cw, ch))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((cw, ch)) = maybe_size {
+                if let Some(win) = app_c.get_webview_window("main") {
+                    if let Ok(hwnd) = win.hwnd() {
+                        win32_overlay::resize_and_center_top(hwnd.0 as isize, cw, ch);
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -949,6 +1039,8 @@ fn open_settings_window(app: AppHandle, section: Option<String>) -> Result<(), S
         .resizable(true)
         .decorations(false)
         .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .center()
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -985,19 +1077,27 @@ pub fn run() {
         .setup(move |app| {
             let autostart = win32_overlay::get_windows_autostart();
             let initial_settings = load_kv_json(&store, "settings", default_settings_json(autostart));
-            let show_in_captures = initial_settings["showInCaptures"].as_bool().unwrap_or(false);
-            if let Ok(mut ov) = overlay.lock() {
+            let show_in_captures = initial_settings["showInCaptures"].as_bool().unwrap_or(true);
+            let (init_w, init_h) = if let Ok(mut ov) = overlay.lock() {
                 ov.through_mode = initial_settings["throughMode"].as_bool().unwrap_or(false);
                 ov.scale_pct = initial_settings["scalePct"].as_f64().unwrap_or(100.0);
                 ov.hide_in_fullscreen = initial_settings["hideInFullscreen"].as_bool().unwrap_or(true);
                 ov.peek_over_fullscreen = initial_settings["peekOverFullscreen"].as_bool().unwrap_or(false);
-            }
+                let (w, h) = desired_overlay_window_size(&ov);
+                ov.last_win_w = w;
+                ov.last_win_h = h;
+                (w, h)
+            } else {
+                (300, 96)
+            };
 
             if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                let _ = main_win.set_ignore_cursor_events(true);
                 if let Ok(hwnd) = main_win.hwnd() {
                     let raw = hwnd.0 as isize;
                     win32_overlay::apply_overlay_window_styles(raw, show_in_captures);
-                    win32_overlay::position_top_center(raw, 940, 8);
+                    win32_overlay::resize_and_center_top(raw, init_w, init_h);
                 }
             }
 
@@ -1015,16 +1115,16 @@ pub fn run() {
                 }
             });
 
-            // Background hit-test & fullscreen visibility thread (keeps desktop clickable around transparent overlay)
+            // Background hit-test (25ms) & fullscreen visibility thread (keeps desktop clickable around transparent overlay)
             #[cfg(windows)]
             {
                 let hit_app = app.handle().clone();
                 let hit_state = overlay.clone();
                 std::thread::spawn(move || {
-                    let mut last_ignore = false;
+                    let mut last_ignore = true;
                     let mut hidden_by_fs = false;
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(35));
+                        std::thread::sleep(std::time::Duration::from_millis(25));
                         let Some(main_win) = hit_app.get_webview_window("main") else { continue; };
                         let Ok(hwnd) = main_win.hwnd() else { continue; };
                         let raw = hwnd.0 as isize;
@@ -1062,21 +1162,29 @@ pub fn run() {
                         let factor = (ov.scale_pct / 100.0).max(0.5) * scale;
 
                         let should_ignore = if ov.expanded {
-                            let half_w = (800.0 / 2.0 + 22.0) * factor;
-                            let max_h = (448.0 + 26.0) * factor;
+                            let half_w = (800.0 / 2.0 + 16.0) * factor;
+                            let max_h = (448.0 + 18.0) * factor;
                             let inside = (cx as f64) >= win_center_x - half_w
                                 && (cx as f64) <= win_center_x + half_w
-                                && (cy as f64) >= (wy as f64) - 8.0
+                                && (cy as f64) >= (wy as f64) - 4.0
                                 && (cy as f64) <= (wy as f64) + max_h;
                             !inside
                         } else if ov.through_mode {
                             true
-                        } else {
-                            let half_w = (ov.collapsed_width / 2.0 + 36.0) * factor;
-                            let max_h = (ov.collapsed_height + 44.0) * factor;
+                        } else if ov.has_live_card {
+                            let half_w = (ov.collapsed_width.max(360.0) / 2.0 + 14.0) * factor;
+                            let max_h = (ov.collapsed_height + 115.0) * factor;
                             let inside = (cx as f64) >= win_center_x - half_w
                                 && (cx as f64) <= win_center_x + half_w
-                                && (cy as f64) >= (wy as f64) - 8.0
+                                && (cy as f64) >= (wy as f64) - 4.0
+                                && (cy as f64) <= (wy as f64) + max_h;
+                            !inside
+                        } else {
+                            let half_w = (ov.collapsed_width / 2.0 + 14.0) * factor;
+                            let max_h = (ov.collapsed_height + 16.0) * factor;
+                            let inside = (cx as f64) >= win_center_x - half_w
+                                && (cx as f64) <= win_center_x + half_w
+                                && (cy as f64) >= (wy as f64) - 4.0
                                 && (cy as f64) <= (wy as f64) + max_h;
                             !inside
                         };

@@ -39,6 +39,7 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
+  background: transparent !important;
   font-family: "Segoe UI Variable Text", "Plus Jakarta Sans", "DM Sans", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
