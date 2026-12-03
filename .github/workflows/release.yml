@@ -2,6 +2,9 @@ name: Build & Release Windows x64
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -11,6 +14,10 @@ on:
         required: false
         default: false
         type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
@@ -37,18 +44,20 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install frontend dependencies & Tauri CLI
+        shell: bash
         run: |
           npm install
           npm install --no-save @tauri-apps/cli@^2
 
       - name: Run unit tests, typecheck & Rust check
+        shell: bash
         run: |
           npx --yes tsx --test src/lib/pureLogic.test.ts
           npm run lint
           cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
-      - name: Build Windows x64 NSIS installer
-        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish_release }}
+      - name: Build Windows x64 NSIS installer & publish Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,8 +70,9 @@ jobs:
           args: --target x86_64-pc-windows-msvc
 
       - name: Build Windows x64 NSIS installer (artifact build)
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.publish_release }}
-        run: npx tauri build --target x86_64-pc-windows-msvc
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        shell: bash
+        run: npx --no-install tauri build --target x86_64-pc-windows-msvc
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
