@@ -110,7 +110,7 @@ impl ExternalMediaHub {
             }
         }
         if let Ok(mut g) = self.latest.lock() {
-            if let Some((ts, ref mut info)) = *g {
+            if let Some((ts, info)) = g.as_mut() {
                 *ts = now_ms;
                 match command {
                     "play_pause" => info.is_playing = !info.is_playing,
