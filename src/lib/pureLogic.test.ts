@@ -16,6 +16,7 @@ import {
   mergeUniqueById,
   computeIslandHitAndPull,
   shouldHoverOpenIsland,
+  applySettingsPatch,
 } from './pureLogic';
 import type { IslandSettings } from '../types/island';
 
@@ -192,4 +193,17 @@ test('shouldHoverOpenIsland suppresses auto-expand while a live card is displaye
   );
 });
 
+test('applySettingsPatch updates autoStart and preserves nested objects', () => {
+  const base = {
+    autoStart: false,
+    scalePct: 100,
+    ai: { provider: 'groq', model: 'llama' },
+    stt: { provider: 'groq', autoPaste: true },
+    liveEvents: { liquid_default: true, music: true },
+  } as unknown as IslandSettings;
 
+  const next = applySettingsPatch(base, { autoStart: true });
+  assert.equal(next.autoStart, true);
+  assert.equal(next.scalePct, 100);
+  assert.equal(next.ai.model, 'llama');
+});

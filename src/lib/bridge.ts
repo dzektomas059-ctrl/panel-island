@@ -59,6 +59,24 @@ export const bridge = {
     return res.json();
   },
 
+  async getAutostart(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<boolean>('get_windows_autostart');
+    }
+    const res = await fetch('/api/bootstrap');
+    if (!res.ok) return false;
+    const data = (await res.json()) as BootstrapPayload;
+    return Boolean(data.settings?.autoStart);
+  },
+
+  async setAutostart(enabled: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('set_windows_autostart', { enabled });
+      return;
+    }
+    await this.saveSettings({ autoStart: enabled });
+  },
+
   async getSystemMetrics(): Promise<SystemMetrics> {
     if (isTauriRuntime()) {
       return tauriInvoke<SystemMetrics>('get_system_metrics');

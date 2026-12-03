@@ -22,7 +22,13 @@ import {
   WeatherForecast,
 } from './types/island';
 import { resolveLocale, TRANSLATIONS } from './i18n/translations';
-import { computeIslandHitAndPull, mergeUniqueById, resolveActivePillState, shouldHoverOpenIsland } from './lib/pureLogic';
+import {
+  applySettingsPatch,
+  computeIslandHitAndPull,
+  mergeUniqueById,
+  resolveActivePillState,
+  shouldHoverOpenIsland,
+} from './lib/pureLogic';
 import { bridge, isTauriRuntime } from './lib/bridge';
 import { LiquidEdgeCanvas } from './components/LiquidEdgeCanvas';
 import { IslandSurface } from './components/IslandSurface';
@@ -521,14 +527,20 @@ export default function App() {
   }, [commandOpen, expanded, overlayMode, pinned, settingsOpen]);
 
   // Handlers
-  const updateSettings = useCallback((patch: Partial<IslandSettings>) => {
-    setSettings((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, ...patch };
-      bridge.saveSettings(next).catch(() => {});
-      return next;
-    });
-  }, []);
+  const updateSettings = useCallback(
+    (patch: Partial<IslandSettings>) => {
+      setSettings((prev) => {
+        if (!prev) return prev;
+        const next = applySettingsPatch(prev, patch);
+        bridge.saveSettings(patch).catch(() => {});
+        return next;
+      });
+      if (typeof patch.autoStart === 'boolean') {
+        showToast(patch.autoStart ? 'Автозапуск вместе с Windows включён' : 'Автозапуск вместе с Windows отключён');
+      }
+    },
+    [showToast]
+  );
 
   const updateControls = useCallback((patch: Partial<SystemControlsState>) => {
     setControls((prev) => {
@@ -1040,6 +1052,7 @@ export default function App() {
                 <ControlsTab
                   controls={controls}
                   metrics={metrics}
+                  autoStart={settings.autoStart}
                   isLightTheme={isLightTheme}
                   t={t}
                   onUpdateControls={updateControls}
@@ -1047,6 +1060,11 @@ export default function App() {
                     const nextDark = !controls.windowsDarkTheme;
                     updateControls({ windowsDarkTheme: nextDark });
                     updateSettings({ theme: nextDark ? 'dark' : 'light' });
+                  }}
+                  onToggleAutoStart={(enabled) => updateSettings({ autoStart: enabled })}
+                  onOpenAutostartTab={() => {
+                    setSettingsSection('autostart');
+                    setSettingsOpen(true);
                   }}
                   onNotify={showToast}
                 />

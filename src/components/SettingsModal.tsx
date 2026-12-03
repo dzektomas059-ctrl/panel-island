@@ -19,6 +19,8 @@ import {
   ArrowDown,
   Loader2,
   ExternalLink,
+  Rocket,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   AiProviderId,
@@ -53,6 +55,7 @@ const SECTION_ITEMS: { id: SettingsSectionId; icon: React.ComponentType<{ classN
   { id: 'character', icon: Smile },
   { id: 'holidays', icon: Snowflake, dot: true },
   { id: 'general', icon: SlidersHorizontal, dot: true },
+  { id: 'autostart', icon: Rocket, dot: true },
   { id: 'hotkeys', icon: Keyboard, dot: true },
   { id: 'ai', icon: Bot, dot: true },
   { id: 'voice', icon: Mic },
@@ -134,6 +137,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onNotify,
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+
+  React.useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
+
   const [previewReaction, setPreviewReaction] = useState<CharacterReaction>('idle');
   const [aiKeyInput, setAiKeyInput] = useState('');
   const [sttKeyInput, setSttKeyInput] = useState('');
@@ -167,9 +175,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         className="w-full max-w-[920px] h-[640px] rounded-[24px] bg-[#0E1016] border border-[rgba(200,220,255,0.1)] shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden text-[#F2F5FB]"
       >
         {/* Left Sidebar */}
-        <aside className="bg-[#0B0D12] border-r border-white/6 p-4 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center gap-3 px-2 pb-4">
+        <aside className="bg-[#0B0D12] border-r border-white/6 p-4 flex flex-col justify-between min-h-0">
+          <div className="flex-1 min-h-0 flex flex-col">
+            <div className="flex items-center gap-3 px-2 pb-3 shrink-0">
               <div className="w-10 h-10 rounded-xl bg-[#161922] border border-white/8 flex items-center justify-center">
                 <div className="w-6 h-3 rounded-full bg-[#08090C] border border-white/25" />
               </div>
@@ -179,7 +187,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <nav className="space-y-0.5">
+            <nav className="flex-1 min-h-0 overflow-y-auto island-scroll space-y-0.5 pr-0.5">
               {SECTION_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.id;
@@ -188,7 +196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => setSection(item.id)}
-                    className={`w-full px-3 py-2 rounded-[12px] text-[13px] flex items-center justify-between cursor-pointer transition-colors ${
+                    className={`w-full px-3 py-1.5 rounded-[12px] text-[13px] flex items-center justify-between cursor-pointer transition-colors ${
                       active
                         ? 'bg-[#1D212D] text-[#F2F5FB] font-medium'
                         : 'text-[#858EA3] hover:text-[#F2F5FB] hover:bg-[#141720]'
@@ -205,7 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </nav>
           </div>
 
-          <div className="pt-3 border-t border-white/6 space-y-2 px-2">
+          <div className="pt-3 border-t border-white/6 space-y-2 px-2 shrink-0">
             <div className="text-[11px] text-[#545C70]">{t.settings.autoSaved}</div>
             <button
               type="button"
@@ -443,6 +451,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => onUpdateSettings({ scalePct: Number(e.target.value) })}
                     className="w-40 accent-[#7C96FF] cursor-pointer"
                   />
+                </div>
+              </div>
+            )}
+
+            {/* 3.5 AUTOSTART / SYSTEM STARTUP */}
+            {section === 'autostart' && (
+              <div className="space-y-4">
+                <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 flex items-center justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                        settings.autoStart
+                          ? 'bg-[#6E87FF]/20 text-[#7C96FF]'
+                          : 'bg-[#1C202B] text-[#858EA3]'
+                      }`}
+                    >
+                      <Rocket className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[14px] font-semibold">{t.settings.autostartCardTitle}</span>
+                        <span
+                          data-testid="autostart-status-badge"
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            settings.autoStart
+                              ? 'bg-[#22C55E]/15 text-[#4ADE80]'
+                              : 'bg-[#252A38] text-[#858EA3]'
+                          }`}
+                        >
+                          {settings.autoStart ? t.settings.autostartStatusOn : t.settings.autostartStatusOff}
+                        </span>
+                      </div>
+                      <div className="text-[12px] text-[#858EA3] mt-1">{t.settings.autostartCardDesc}</div>
+                      <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0D12] border border-white/6 text-[11px] font-mono text-[#9CA6BD]">
+                        HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Island
+                      </div>
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={settings.autoStart}
+                    onChange={(v) => onUpdateSettings({ autoStart: v })}
+                    label={t.settings.autostartCardTitle}
+                  />
+                </div>
+
+                <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
+                  <div className="px-4 py-3 text-[12.5px] font-medium text-[#858EA3]">
+                    {t.settings.autostartBehaviorTitle}
+                  </div>
+                  {[
+                    { key: 'hideInFullscreen' as const, title: t.settings.hideFullscreen, desc: 'Автоматически скрывать остров в полноэкранных играх и видео' },
+                    { key: 'autoHide' as const, title: t.settings.autoHide, desc: 'Скрывать пилюлю за верхнюю границу экрана, пока не подведён курсор' },
+                    { key: 'throughMode' as const, title: t.settings.throughMode, desc: 'Пропускать клики мыши сквозь свёрнутую пилюлю' },
+                    { key: 'notchMode' as const, title: t.settings.notchMode, desc: 'Резервировать узкую полосу сверху под остров' },
+                    { key: 'showInCaptures' as const, title: t.settings.showCaptures, desc: 'SetWindowDisplayAffinity (WDA_EXCLUDEFROMCAPTURE)' },
+                  ].map((row) => (
+                    <div key={row.key} className="p-4 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[13.5px] font-medium">{row.title}</div>
+                        <div className="text-[12px] text-[#858EA3]">{row.desc}</div>
+                      </div>
+                      <Toggle checked={settings[row.key]} onChange={(v) => onUpdateSettings({ [row.key]: v })} label={row.title} />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rounded-[16px] bg-[#12151C] border border-white/6 p-3.5 flex items-start gap-2.5 text-[12px] text-[#858EA3]">
+                  <ShieldCheck className="w-4 h-4 text-[#6E87FF] shrink-0 mt-0.5" />
+                  <span>{t.settings.autostartSilentNote}</span>
                 </div>
               </div>
             )}

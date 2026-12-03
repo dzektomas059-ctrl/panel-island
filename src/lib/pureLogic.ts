@@ -376,4 +376,18 @@ export function shouldHoverOpenIsland(params: {
   );
 }
 
-
+export function applySettingsPatch(
+  current: IslandSettings,
+  patch: Partial<IslandSettings>
+): IslandSettings {
+  return {
+    ...current,
+    ...patch,
+    autoStart: typeof patch.autoStart === 'boolean' ? patch.autoStart : Boolean(current.autoStart),
+    liveEvents: patch.liveEvents
+      ? { ...current.liveEvents, ...patch.liveEvents }
+      : current.liveEvents,
+    ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,
+    stt: patch.stt ? { ...current.stt, ...patch.stt } : current.stt,
+  };
+}

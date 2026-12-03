@@ -214,4 +214,23 @@ impl AppStorage {
         };
         rows.filter_map(|r| r.ok()).collect()
     }
+
+    pub fn set_clipboard_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute(
+                "UPDATE clipboard_items SET pinned = ?1 WHERE id = ?2",
+                params![if pinned { 1 } else { 0 }, id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_clipboard(&self, id: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }

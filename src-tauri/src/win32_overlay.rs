@@ -7,7 +7,10 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 #[cfg(windows)]
-use windows::Win32::System::Registry::{RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
+};
 #[cfg(windows)]
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
@@ -202,6 +205,40 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+pub fn get_windows_autostart() -> bool {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    unsafe {
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+            .encode_utf16()
+            .collect();
+        let val_name: Vec<u16> = "Island\0".encode_utf16().collect();
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let mut data_len = 0u32;
+        let exists = RegQueryValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut data_len),
+        ) == ERROR_SUCCESS
+            && data_len > 0;
+        let _ = RegCloseKey(hkey);
+        exists
+    }
+}
+
 #[cfg(not(windows))]
 pub fn apply_overlay_window_styles(_hwnd_raw: isize, _show_in_captures: bool) {}
 #[cfg(not(windows))]
@@ -216,3 +253,5 @@ pub fn is_foreground_fullscreen(_self_hwnd_raw: isize) -> bool { false }
 pub fn is_cursor_at_top_edge(_threshold_px: i32) -> bool { false }
 #[cfg(not(windows))]
 pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> { Ok(()) }
+#[cfg(not(windows))]
+pub fn get_windows_autostart() -> bool { false }

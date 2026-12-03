@@ -416,6 +416,7 @@ export type SettingsSectionId =
   | 'character'
   | 'holidays'
   | 'general'
+  | 'autostart'
   | 'hotkeys'
   | 'ai'
   | 'voice'

@@ -201,6 +201,13 @@ export interface Translations {
     themeLight: string;
     scale: string;
     checkUpdates: string;
+    autostartCardTitle: string;
+    autostartCardDesc: string;
+    autostartStatusOn: string;
+    autostartStatusOff: string;
+    autostartOpenTab: string;
+    autostartBehaviorTitle: string;
+    autostartSilentNote: string;
   };
   command: {
     placeholder: string;
@@ -406,6 +413,7 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
         character: 'Персонаж',
         holidays: 'Праздники',
         general: 'Общее',
+        autostart: 'Автозапуск',
         hotkeys: 'Клавиши',
         ai: 'ИИ',
         voice: 'Голос в текст',
@@ -433,6 +441,13 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       themeLight: 'Светлая',
       scale: 'Масштаб интерфейса',
       checkUpdates: 'Проверить обновления',
+      autostartCardTitle: 'Запускать Island вместе с Windows',
+      autostartCardDesc: 'Автоматический тихий старт при входе в систему через реестр Windows (HKCU\\...\\Run)',
+      autostartStatusOn: 'Включён · запускается со стартом Windows',
+      autostartStatusOff: 'Выключен · только ручной запуск',
+      autostartOpenTab: 'Настроить',
+      autostartBehaviorTitle: 'Поведение при запуске системы',
+      autostartSilentNote: 'При старте Windows Island сразу появляется свёрнутой пилюлей у верхнего края экрана без иконки в панели задач и не перехватывает фокус активного окна.',
     },
     command: {
       placeholder: 'Команда, программа, расчёт (= 245*18) или вопрос ИИ...',
@@ -636,6 +651,7 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
         character: 'Character',
         holidays: 'Holidays',
         general: 'General',
+        autostart: 'Startup',
         hotkeys: 'Hotkeys',
         ai: 'AI',
         voice: 'Voice to text',
@@ -663,6 +679,13 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       themeLight: 'Light',
       scale: 'Interface scale',
       checkUpdates: 'Check for updates',
+      autostartCardTitle: 'Launch Island with Windows',
+      autostartCardDesc: 'Starts silently on Windows sign-in via HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+      autostartStatusOn: 'Enabled · starts automatically on sign-in',
+      autostartStatusOff: 'Disabled · manual launch only',
+      autostartOpenTab: 'Startup tab',
+      autostartBehaviorTitle: 'Startup behavior',
+      autostartSilentNote: 'On Windows sign-in, Island starts collapsed at the top edge without a taskbar icon and without stealing window focus.',
     },
     command: {
       placeholder: 'Command, app, math (= 245*18), or ask AI...',
