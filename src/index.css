@@ -1,0 +1,132 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --island-bg: #f6f7fb;
+  --island-surface: #eceef4;
+  --island-surface-hover: #e2e6f0;
+  --island-input: #dfe4ef;
+  --island-border: rgba(15, 23, 42, 0.08);
+  --island-border-hover: rgba(15, 23, 42, 0.16);
+  --island-text: #0d111a;
+  --island-text-secondary: #4e596f;
+  --island-text-muted: #7e889d;
+  --island-accent: #5570ff;
+  --island-amber: #e5940c;
+  --island-danger: #ef4444;
+  --island-success: #16a34a;
+}
+
+.dark {
+  --island-bg: #08090c;
+  --island-surface: #12151c;
+  --island-surface-hover: #1c202b;
+  --island-input: #1f2430;
+  --island-border: rgba(200, 220, 255, 0.06);
+  --island-border-hover: rgba(210, 228, 255, 0.14);
+  --island-text: #f2f5fb;
+  --island-text-secondary: #858ea3;
+  --island-text-muted: #545c70;
+  --island-accent: #6e87ff;
+  --island-amber: #f5a623;
+  --island-danger: #ef4444;
+  --island-success: #22c55e;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Segoe UI Variable Text", "Plus Jakarta Sans", "DM Sans", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle cold scrollbar */
+.island-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.island-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.island-scroll::-webkit-scrollbar-thumb {
+  background: rgba(133, 142, 163, 0.25);
+  border-radius: 9999px;
+}
+
+.island-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(133, 142, 163, 0.45);
+}
+
+/* Completely hide scrollbars on horizontal strips */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Rich note editor highlight & task line styling */
+[contenteditable]:focus {
+  outline: none;
+}
+
+/* Custom sleek cold-obsidian range slider thumb */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #f2f5fb;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.12s ease;
+}
+
+input[type='range']:hover::-webkit-slider-thumb {
+  transform: scale(1.14);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #f2f5fb;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

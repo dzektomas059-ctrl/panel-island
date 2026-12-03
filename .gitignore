@@ -1,0 +1,18 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# Local SQLite database & uploaded files
+data/
+
+# Logs & Playwright temporary artifacts
+*.log
+.playwright-cli/
+.aistudio/
+.env

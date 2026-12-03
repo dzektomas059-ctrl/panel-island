@@ -1,0 +1,362 @@
+import type { ActiveDownloadState, IslandSettings, LivePillStateId, MediaTrackState, SystemMetrics, TimerState } from '../types/island';
+
+// Exact QWERTY <-> ЙЦУКЕН keyboard layout maps
+const EN_TO_RU_MAP: Record<string, string> = {
+  q: 'й', w: 'ц', e: 'у', r: 'к', t: 'е', y: 'н', u: 'г', i: 'ш', o: 'щ', p: 'з', '[': 'х', ']': 'ъ',
+  a: 'ф', s: 'ы', d: 'в', f: 'а', g: 'п', h: 'р', j: 'о', k: 'л', l: 'д', ';': 'ж', "'": 'э',
+  z: 'я', x: 'ч', c: 'с', v: 'м', b: 'и', n: 'т', m: 'ь', ',': 'б', '.': 'ю', '/': '.',
+  '`': 'ё', '~': 'Ё', '@': '"', '#': '№', '$': ';', '^': ':', '&': '?',
+  Q: 'Й', W: 'Ц', E: 'У', R: 'К', T: 'Е', Y: 'Н', U: 'Г', I: 'Ш', O: 'Щ', P: 'З', '{': 'Х', '}': 'Ъ',
+  A: 'Ф', S: 'Ы', D: 'В', F: 'А', G: 'П', H: 'Р', J: 'О', K: 'Л', L: 'Д', ':': 'Ж', '"': 'Э',
+  Z: 'Я', X: 'Ч', C: 'С', V: 'М', B: 'И', N: 'Т', M: 'Ь', '<': 'Б', '>': 'Ю', '?': ',',
+};
+
+const RU_TO_EN_MAP: Record<string, string> = Object.fromEntries(
+  Object.entries(EN_TO_RU_MAP)
+    .filter(([k]) => k !== '/' && k !== '?')
+    .map(([k, v]) => [v, k])
+);
+RU_TO_EN_MAP['.'] = '/';
+RU_TO_EN_MAP[','] = '?';
+
+export function switchKeyboardLayout(input: string): string {
+  const cyrillicCount = (input.match(/[а-яёА-ЯЁ]/g) || []).length;
+  const latinCount = (input.match(/[a-zA-Z]/g) || []).length;
+  const map = cyrillicCount > latinCount ? RU_TO_EN_MAP : EN_TO_RU_MAP;
+  return Array.from(input)
+    .map((ch) => map[ch] ?? ch)
+    .join('');
+}
+
+const TRANSLIT_MAP: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'zh', з: 'z', и: 'i', й: 'y',
+  к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+  х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+  А: 'A', Б: 'B', В: 'V', Г: 'G', Д: 'D', Е: 'E', Ё: 'Yo', Ж: 'Zh', З: 'Z', И: 'I', Й: 'Y',
+  К: 'K', Л: 'L', М: 'M', Н: 'N', О: 'O', П: 'P', Р: 'R', С: 'S', Т: 'T', У: 'U', Ф: 'F',
+  Х: 'Kh', Ц: 'Ts', Ч: 'Ch', Ш: 'Sh', Щ: 'Shch', Ъ: '', Ы: 'Y', Ь: '', Э: 'E', Ю: 'Yu', Я: 'Ya',
+};
+
+export function transliterateRuToLat(input: string): string {
+  return Array.from(input)
+    .map((ch) => TRANSLIT_MAP[ch] ?? ch)
+    .join('');
+}
+
+export function transformTextCase(
+  input: string,
+  mode: 'upper' | 'lower' | 'title' | 'sentence'
+): string {
+  switch (mode) {
+    case 'upper':
+      return input.toUpperCase();
+    case 'lower':
+      return input.toLowerCase();
+    case 'title':
+      return input
+        .toLowerCase()
+        .replace(/(^|\s)([a-zа-яё])/gi, (_, sep: string, ch: string) => sep + ch.toUpperCase());
+    case 'sentence':
+      return input
+        .toLowerCase()
+        .replace(/(^\s*|[.!?]\s+)([a-zа-яё])/g, (_, sep: string, ch: string) => sep + ch.toUpperCase());
+  }
+}
+
+export function cleanExtraSpaces(input: string): string {
+  return input
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function removeLineBreaks(input: string): string {
+  return input.replace(/[\r\n]+/g, ' ').replace(/[ \t]+/g, ' ').trim();
+}
+
+export function formatJsonText(input: string, pretty: boolean): { ok: boolean; value: string } {
+  try {
+    const parsed = JSON.parse(input);
+    return { ok: true, value: pretty ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed) };
+  } catch {
+    return { ok: false, value: input };
+  }
+}
+
+export function encodeBase64Utf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+export function decodeBase64Utf8(input: string): { ok: boolean; value: string } {
+  try {
+    const binary = atob(input.trim());
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { ok: true, value: new TextDecoder().decode(bytes) };
+  } catch {
+    return { ok: false, value: input };
+  }
+}
+
+export function getTextStats(input: string) {
+  const chars = input.length;
+  const noSpaces = input.replace(/\s/g, '').length;
+  const words = input.trim() ? input.trim().split(/\s+/).length : 0;
+  const lines = input ? input.split(/\r?\n/).length : 0;
+  return { chars, noSpaces, words, lines };
+}
+
+export interface ParsedReminder {
+  cleanText: string;
+  dueAt: number;
+  repeatRule: 'none' | 'daily' | 'weekdays' | 'weekly';
+}
+
+export function parseNaturalReminder(phrase: string, nowMs: number = Date.now()): ParsedReminder {
+  const raw = phrase.trim();
+  const base = new Date(nowMs);
+  let repeatRule: ParsedReminder['repeatRule'] = 'none';
+  let working = raw;
+
+  // Detect repeat rules
+  if (/каждый день|daily|every day/i.test(working)) {
+    repeatRule = 'daily';
+    working = working.replace(/каждый день|daily|every day/gi, '');
+  } else if (/по будням|weekdays/i.test(working)) {
+    repeatRule = 'weekdays';
+    working = working.replace(/по будням|weekdays/gi, '');
+  }
+
+  // Relative minutes/hours: "через 20 минут", "через 2 часа", "in 15m", "in 2 hours"
+  const relRu = working.match(/через\s+(\d+)\s*(мин(?:ут[уы]?)?|м|час(?:а|ов)?|ч)/i);
+  const relEn = working.match(/\bin\s+(\d+)\s*(min(?:utes?)?|m|hours?|hrs?|h)\b/i);
+  if (relRu) {
+    const val = parseInt(relRu[1], 10);
+    const unit = relRu[2].toLowerCase();
+    const ms = unit.startsWith('ч') ? val * 3600_000 : val * 60_000;
+    const cleanText = working.replace(relRu[0], '').replace(/\s+/g, ' ').trim() || raw;
+    return { cleanText, dueAt: nowMs + ms, repeatRule };
+  }
+  if (relEn) {
+    const val = parseInt(relEn[1], 10);
+    const unit = relEn[2].toLowerCase();
+    const ms = unit.startsWith('h') ? val * 3600_000 : val * 60_000;
+    const cleanText = working.replace(relEn[0], '').replace(/\s+/g, ' ').trim() || raw;
+    return { cleanText, dueAt: nowMs + ms, repeatRule };
+  }
+
+  let dayOffset = 0;
+  if (/послезавтра|day after tomorrow/i.test(working)) {
+    dayOffset = 2;
+    working = working.replace(/послезавтра|day after tomorrow/gi, '');
+  } else if (/завтра|tomorrow/i.test(working)) {
+    dayOffset = 1;
+    working = working.replace(/завтра|tomorrow/gi, '');
+  } else if (/сегодня|today/i.test(working)) {
+    working = working.replace(/сегодня|today/gi, '');
+  }
+
+  const target = new Date(base);
+  target.setSeconds(0, 0);
+  target.setDate(target.getDate() + dayOffset);
+
+  // Explicit time: "в 18:30", "в 9", "at 9am", "at 16:45", "18:30"
+  const timeMatch = working.match(/(?:(?:^|\s)(?:в|at)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  if (timeMatch) {
+    let hour = parseInt(timeMatch[1], 10);
+    const minute = timeMatch[2] ? parseInt(timeMatch[2], 10) : 0;
+    const ampm = timeMatch[3]?.toLowerCase();
+    if (ampm === 'pm' && hour < 12) hour += 12;
+    if (ampm === 'am' && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      target.setHours(hour, minute, 0, 0);
+      if (dayOffset === 0 && target.getTime() <= nowMs) {
+        target.setDate(target.getDate() + 1);
+      }
+      working = working.replace(timeMatch[0], '');
+      const cleanText = working.replace(/\s+/g, ' ').trim() || raw;
+      return { cleanText, dueAt: target.getTime(), repeatRule };
+    }
+  }
+
+  // Default: +30 min if no explicit time parsed
+  if (dayOffset > 0) {
+    target.setHours(9, 0, 0, 0);
+    return { cleanText: working.replace(/\s+/g, ' ').trim() || raw, dueAt: target.getTime(), repeatRule };
+  }
+  return { cleanText: raw, dueAt: nowMs + 30 * 60_000, repeatRule };
+}
+
+export function evaluateSafeMath(expr: string): number | null {
+  const cleaned = expr.replace(/^=\s*/, '').replace(/,/g, '.').trim();
+  if (!cleaned || !/^[0-9+\-*/().%\s]+$/.test(cleaned)) return null;
+  try {
+    const fn = new Function(`"use strict"; return (${cleaned});`);
+    const result = fn();
+    if (typeof result === 'number' && Number.isFinite(result)) {
+      return Math.round(result * 1_000_000) / 1_000_000;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export interface CommandParseResult {
+  kind: 'math' | 'timer' | 'brightness' | 'system' | 'qr' | 'search';
+  value?: string;
+  numberValue?: number;
+  label?: string;
+}
+
+export function parseCommandInput(rawInput: string): CommandParseResult {
+  const trimmed = rawInput.trim();
+  if (trimmed.startsWith('=')) {
+    const mathVal = evaluateSafeMath(trimmed);
+    if (mathVal !== null) return { kind: 'math', numberValue: mathVal, value: String(mathVal) };
+  }
+  const directMath = evaluateSafeMath(trimmed);
+  if (directMath !== null && /[+\-*/]/.test(trimmed)) {
+    return { kind: 'math', numberValue: directMath, value: String(directMath) };
+  }
+
+  const timerMatch = trimmed.match(/^(?:timer|таймер)\s+(\d+)\s*(?:m|min|мин|м|s|sec|сек)?(?:\s+(.+))?$/i);
+  if (timerMatch) {
+    const mins = parseInt(timerMatch[1], 10);
+    const label = timerMatch[2]?.trim() || 'Таймер';
+    return { kind: 'timer', numberValue: mins * 60, label };
+  }
+
+  const brightMatch = trimmed.match(/^(?:brightness|яркость)\s+(\d{1,3})$/i);
+  if (brightMatch) {
+    const pct = Math.max(0, Math.min(100, parseInt(brightMatch[1], 10)));
+    return { kind: 'brightness', numberValue: pct };
+  }
+
+  const qrMatch = trimmed.match(/^qr\s+(.+)$/i);
+  if (qrMatch) {
+    return { kind: 'qr', value: qrMatch[1].trim() };
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (['wifi', 'bluetooth', 'theme', 'тема', 'lock', 'заблокировать'].includes(lower)) {
+    return { kind: 'system', value: lower };
+  }
+
+  return { kind: 'search', value: trimmed };
+}
+
+export function resolveActivePillState(params: {
+  settings: IslandSettings;
+  voiceRecording: boolean;
+  screenRecording: boolean;
+  download: ActiveDownloadState;
+  timer: TimerState;
+  metrics: SystemMetrics;
+  media: MediaTrackState | null;
+  shelfCount: number;
+}): LivePillStateId {
+  const { settings, voiceRecording, screenRecording, download, timer, metrics, media, shelfCount } = params;
+  const ev = settings.liveEvents;
+
+  if (voiceRecording && ev.voice_to_text) return 'voice_to_text';
+  if (screenRecording && ev.screen_record) return 'screen_record';
+  if (download.active && ev.download) return 'download';
+  if (timer.running && timer.remainingSec > 0 && ev.timer) return 'timer';
+  if ((metrics.micInUse || metrics.camInUse) && ev.privacy_mic_cam) return 'privacy_mic_cam';
+  if (media?.isPlaying && ev.music) return 'music';
+  if (shelfCount > 0 && ev.shelf_files) return 'shelf_files';
+  if (settings.holidayMode !== 'off' && ev.holiday) return 'holiday';
+  if (settings.character !== 'liquid' && settings.character !== 'none' && ev.character) return 'character';
+  if (ev.system_load) return 'system_load';
+  if (ev.clock_battery) return 'clock_battery';
+  return 'liquid_default';
+}
+
+export function mergeUniqueById<T extends { id: string }>(incoming: T[], existing: T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of incoming) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  for (const item of existing) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+export interface IslandRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function computeIslandHitAndPull(params: {
+  clientX: number;
+  clientY: number;
+  rect: IslandRect;
+  expanded: boolean;
+  scalePct: number;
+  earWidth: number;
+  hitMargin?: number;
+}): {
+  insideBody: boolean;
+  pullActive: boolean;
+  pullStrength: number;
+  pullLocalX: number;
+} {
+  const { clientX, clientY, rect, expanded, scalePct, earWidth, hitMargin = 12 } = params;
+  const scale = Math.max(0.5, scalePct / 100);
+  const insideBody =
+    clientX >= rect.left - hitMargin &&
+    clientX <= rect.right + hitMargin &&
+    clientY >= 0 &&
+    clientY <= rect.bottom + hitMargin;
+
+  // Magnetic pull toward cursor from below (strongest on collapsed pill, subtle near bottom edge when expanded)
+  const reachY = expanded ? 36 : 82;
+  const reachX = expanded ? 28 : 74;
+  const inHorizZone = clientX >= rect.left - reachX && clientX <= rect.right + reachX;
+  const inVertZone = clientY >= 0 && clientY <= rect.bottom + reachY;
+
+  if (!inHorizZone || !inVertZone || rect.width <= 0) {
+    return {
+      insideBody,
+      pullActive: false,
+      pullStrength: 0,
+      pullLocalX: rect.width / (2 * scale) + earWidth,
+    };
+  }
+
+  const distBelow = Math.max(0, clientY - rect.bottom);
+  const vFactor = Math.max(0, 1 - distBelow / reachY);
+  const horizOverflow =
+    clientX < rect.left
+      ? rect.left - clientX
+      : clientX > rect.right
+        ? clientX - rect.right
+        : 0;
+  const hFactor = Math.max(0, 1 - horizOverflow / reachX);
+  const rawStrength = Math.pow(vFactor, 1.15) * hFactor * (expanded ? 0.35 : 1);
+  const clampedLocalBodyX = Math.max(0, Math.min(rect.width / scale, (clientX - rect.left) / scale));
+
+  return {
+    insideBody,
+    pullActive: rawStrength > 0.02,
+    pullStrength: rawStrength,
+    pullLocalX: earWidth + clampedLocalBodyX,
+  };
+}
+

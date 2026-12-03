@@ -1,0 +1,684 @@
+import type { IslandTabId, SettingsSectionId } from '../types/island';
+
+export type LocaleCode = 'ru' | 'en';
+
+export interface Translations {
+  tabs: Record<IslandTabId, string>;
+  header: {
+    dictate: string;
+    pin: string;
+    unpin: string;
+    settings: string;
+    collapse: string;
+  };
+  home: {
+    noTrack: string;
+    noArtist: string;
+    switchPlayer: string;
+    lyrics: string;
+    masterVolume: string;
+    appMixer: string;
+    actions: {
+      region: string;
+      fullscreen: string;
+      ocr: string;
+      qr: string;
+      picker: string;
+      cleanText: string;
+      record: string;
+      command: string;
+    };
+    addShortcut: string;
+    shortcutName: string;
+    shortcutTarget: string;
+    shortcutKind: string;
+    save: string;
+    cancel: string;
+  };
+  clipboard: {
+    searchPlaceholder: string;
+    clearAll: string;
+    all: string;
+    text: string;
+    images: string;
+    files: string;
+    pinned: string;
+    hint: string;
+    empty: string;
+    pin: string;
+    unpin: string;
+    cleanCopy: string;
+    showFolder: string;
+    makeQr: string;
+    pastedToast: string;
+  };
+  shelf: {
+    phone: string;
+    connected: string;
+    notConnected: string;
+    phoneDesc: string;
+    connect: string;
+    disconnect: string;
+    dragAll: string;
+    clear: string;
+    hint: string;
+    empty: string;
+    dropPrompt: string;
+    fromPhone: string;
+    fromPc: string;
+  };
+  text: {
+    placeholder: string;
+    tools: string;
+    ai: string;
+    pullClipboard: string;
+    copyResult: string;
+    chars: string;
+    noSpaces: string;
+    words: string;
+    lines: string;
+    actions: {
+      layout: string;
+      upper: string;
+      lower: string;
+      title: string;
+      sentence: string;
+      translit: string;
+      noNewlines: string;
+      extraSpaces: string;
+      jsonPretty: string;
+      jsonMin: string;
+      toBase64: string;
+      fromBase64: string;
+      urlEncode: string;
+      qr: string;
+    };
+    aiActions: {
+      translateRuEn: string;
+      fixGrammar: string;
+      shorten: string;
+      formal: string;
+      explain: string;
+    };
+  };
+  chat: {
+    islandAi: string;
+    newChat: string;
+    inputPlaceholder: string;
+    attach: string;
+    dictate: string;
+    send: string;
+    copy: string;
+    retry: string;
+    noKeyHint: string;
+    openSettings: string;
+  };
+  note: {
+    newFolder: string;
+    folderPlaceholder: string;
+    remindFromLine: string;
+    copyAll: string;
+    clear: string;
+    pause: string;
+    start: string;
+    addOneMin: string;
+    reset: string;
+    until: string;
+    total: string;
+    min: string;
+    reminders: string;
+    reminderPlaceholder: string;
+    noReminders: string;
+    everyDay: string;
+    weekdays: string;
+  };
+  weather: {
+    feelsLike: string;
+    today: string;
+    hours: string;
+    week: string;
+    now: string;
+    wind: string;
+    humidity: string;
+    pressure: string;
+    sun: string;
+    precipitation: string;
+    uvIndex: string;
+    dewPoint: string;
+    per24h: string;
+    tomorrowTo: string;
+    sourceMet: string;
+    addCity: string;
+    searchCity: string;
+    mmHg: string;
+    ms: string;
+    mm: string;
+    rising: string;
+    falling: string;
+    steady: string;
+  };
+  controls: {
+    wifi: string;
+    bluetooth: string;
+    darkTheme: string;
+    battery: string;
+    enabled: string;
+    disabled: string;
+    onBattery: string;
+    charging: string;
+    pluggedIn: string;
+    cpu: string;
+    ram: string;
+    gpu: string;
+    network: string;
+    brightness: string;
+    lock: string;
+    sleep: string;
+    restart: string;
+    shutdown: string;
+    confirmTwice: string;
+  };
+  settings: {
+    version: string;
+    autoSaved: string;
+    exitIsland: string;
+    collapsedPreview: string;
+    sections: Record<SettingsSectionId, string>;
+    language: string;
+    languageHint: string;
+    asWindows: string;
+    autoStart: string;
+    hideFullscreen: string;
+    peekFullscreen: string;
+    showCaptures: string;
+    gpuAccel: string;
+    autoHide: string;
+    throughMode: string;
+    notchMode: string;
+    themeLabel: string;
+    themeSystem: string;
+    themeDark: string;
+    themeLight: string;
+    scale: string;
+    checkUpdates: string;
+  };
+  command: {
+    placeholder: string;
+    askAi: string;
+    searchWeb: string;
+    calcResult: string;
+    noResults: string;
+  };
+}
+
+export const TRANSLATIONS: Record<LocaleCode, Translations> = {
+  ru: {
+    tabs: {
+      home: 'Главная',
+      clipboard: 'Буфер',
+      shelf: 'Полка',
+      text: 'Текст',
+      chat: 'Чат',
+      note: 'Заметка',
+      weather: 'Погода',
+      controls: 'Управление',
+    },
+    header: {
+      dictate: 'Голос в текст',
+      pin: 'Закрепить',
+      unpin: 'Открепить',
+      settings: 'Настройки',
+      collapse: 'Свернуть',
+    },
+    home: {
+      noTrack: 'Ничего не играет',
+      noArtist: 'Запустите плеер или включите превью',
+      switchPlayer: 'Сменить плеер',
+      lyrics: 'Текст песни',
+      masterVolume: 'Общая громкость',
+      appMixer: 'Микшер приложений',
+      actions: {
+        region: 'Область',
+        fullscreen: 'Весь экран',
+        ocr: 'Текст с экрана',
+        qr: 'QR-код',
+        picker: 'Пипетка',
+        cleanText: 'Чистый текст',
+        record: 'Запись экрана',
+        command: 'Команда',
+      },
+      addShortcut: 'Добавить ярлык',
+      shortcutName: 'Название',
+      shortcutTarget: 'Путь к .exe, папке или URL',
+      shortcutKind: 'Тип',
+      save: 'Добавить',
+      cancel: 'Отмена',
+    },
+    clipboard: {
+      searchPlaceholder: 'Поиск по истории',
+      clearAll: 'Очистить незакреплённые',
+      all: 'Все',
+      text: 'Текст',
+      images: 'Картинки',
+      files: 'Файлы',
+      pinned: 'Закреплённые',
+      hint: 'Клик — вставить · Shift+клик — только копировать',
+      empty: 'История буфера пуста',
+      pin: 'Закрепить',
+      unpin: 'Открепить',
+      cleanCopy: 'Без форматирования',
+      showFolder: 'Показать в папке',
+      makeQr: 'QR-код',
+      pastedToast: 'Скопировано и вставлено в активное окно',
+    },
+    shelf: {
+      phone: 'Телефон',
+      connected: 'подключён',
+      notConnected: 'не подключён',
+      phoneDesc: 'Фото, файлы и текст с телефона — по QR-коду, через домашнюю Wi-Fi',
+      connect: 'Подключить',
+      disconnect: 'Отключить',
+      dragAll: 'Перетащить все',
+      clear: 'Очистить',
+      hint: 'Тяни файл в любое окно · двойной клик — открыть',
+      empty: 'Перетащите файлы сюда или загрузите с телефона',
+      dropPrompt: 'Отпустите файлы, чтобы положить на полку',
+      fromPhone: 'Телефон',
+      fromPc: 'ПК',
+    },
+    text: {
+      placeholder: 'Вставьте или введите текст для преобразования...',
+      tools: 'Инструменты',
+      ai: 'ИИ',
+      pullClipboard: 'Взять из буфера',
+      copyResult: 'Копировать результат',
+      chars: 'симв.',
+      noSpaces: 'без пробелов',
+      words: 'слов',
+      lines: 'стр.',
+      actions: {
+        layout: 'Раскладка',
+        upper: 'ВЕРХНИЙ',
+        lower: 'нижний',
+        title: 'Каждое Слово',
+        sentence: 'Предложение',
+        translit: 'Транслит',
+        noNewlines: 'Убрать переносы',
+        extraSpaces: 'Лишние пробелы',
+        jsonPretty: 'JSON красиво',
+        jsonMin: 'JSON в строку',
+        toBase64: '→ Base64',
+        fromBase64: 'Base64 →',
+        urlEncode: 'URL-код',
+        qr: 'QR-код',
+      },
+      aiActions: {
+        translateRuEn: 'Перевести RU ↔ EN',
+        fixGrammar: 'Исправить ошибки',
+        shorten: 'Сделать короче',
+        formal: 'Деловой тон',
+        explain: 'Объяснить просто',
+      },
+    },
+    chat: {
+      islandAi: 'Остров',
+      newChat: 'Новый чат',
+      inputPlaceholder: 'Сообщение для ИИ...',
+      attach: 'Прикрепить файл или буфер',
+      dictate: 'Надиктовать',
+      send: 'Отправить',
+      copy: 'Копировать',
+      retry: 'Повторить',
+      noKeyHint: 'Добавьте API-ключ в Настройки → ИИ или выберите веб-версию без ключа.',
+      openSettings: 'Открыть настройки ИИ',
+    },
+    note: {
+      newFolder: 'Новый список',
+      folderPlaceholder: 'Название списка',
+      remindFromLine: 'Напомнить',
+      copyAll: 'Копировать',
+      clear: 'Очистить',
+      pause: 'Пауза',
+      start: 'Старт',
+      addOneMin: '+1 мин',
+      reset: 'Сброс',
+      until: 'до',
+      total: 'всего',
+      min: 'мин',
+      reminders: 'Напоминания',
+      reminderPlaceholder: 'Позвонить маме завтра в 9',
+      noReminders: 'Напоминаний пока нет',
+      everyDay: 'каждый день',
+      weekdays: 'по будням',
+    },
+    weather: {
+      feelsLike: 'Ощущается как',
+      today: 'Сегодня',
+      hours: 'Часы',
+      week: 'Неделя',
+      now: 'Сейчас',
+      wind: 'ВЕТЕР',
+      humidity: 'ВЛАЖНОСТЬ',
+      pressure: 'ДАВЛЕНИЕ',
+      sun: 'СОЛНЦЕ',
+      precipitation: 'ОСАДКИ',
+      uvIndex: 'УФ-ИНДЕКС',
+      dewPoint: 'Точка росы',
+      per24h: 'мм за сутки',
+      tomorrowTo: 'Завтра до',
+      sourceMet: 'Данные MET Norway',
+      addCity: 'Добавить город',
+      searchCity: 'Поиск города...',
+      mmHg: 'мм рт. ст.',
+      ms: 'м/с',
+      mm: 'мм',
+      rising: '↑ растёт',
+      falling: '↓ падает',
+      steady: '→ стабильно',
+    },
+    controls: {
+      wifi: 'Wi-Fi',
+      bluetooth: 'Bluetooth',
+      darkTheme: 'Тёмная тема',
+      battery: 'Батарея',
+      enabled: 'Включён',
+      disabled: 'Выключен',
+      onBattery: 'Работа от батареи',
+      charging: 'Зарядка',
+      pluggedIn: 'От сети',
+      cpu: 'Процессор',
+      ram: 'Память',
+      gpu: 'Видеокарта',
+      network: 'Сеть',
+      brightness: 'Яркость мониторов',
+      lock: 'Блокировка',
+      sleep: 'Сон',
+      restart: 'Перезагрузка',
+      shutdown: 'Выключение',
+      confirmTwice: 'Нажмите ещё раз для подтверждения',
+    },
+    settings: {
+      version: 'Версия 1.2.14',
+      autoSaved: 'Изменения сохраняются сразу',
+      exitIsland: 'Выйти из Island',
+      collapsedPreview: 'Свёрнутый остров',
+      sections: {
+        character: 'Персонаж',
+        holidays: 'Праздники',
+        general: 'Общее',
+        hotkeys: 'Клавиши',
+        ai: 'ИИ',
+        voice: 'Голос в текст',
+        weather: 'Погода',
+        sound: 'Звук',
+        live_events: 'Живые события',
+        clipboard: 'Буфер обмена',
+        modules: 'Модули',
+        updates: 'Обновления',
+      },
+      language: 'Язык',
+      languageHint: 'По умолчанию — как в Windows',
+      asWindows: 'Как в Windows',
+      autoStart: 'Запускать вместе с Windows',
+      hideFullscreen: 'Прятать в полноэкранных приложениях',
+      peekFullscreen: 'Выходить над ними, когда курсор у верхнего края',
+      showCaptures: 'Показывать остров на скриншотах и в записи экрана',
+      gpuAccel: 'Ускорение видеокартой',
+      autoHide: 'Автоскрытие за верхний край экрана',
+      throughMode: 'Сквозной режим (пропускать клики в покое)',
+      notchMode: 'Режим выреза (резервировать полосу сверху)',
+      themeLabel: 'Тема оформления',
+      themeSystem: 'Как в Windows',
+      themeDark: 'Тёмная',
+      themeLight: 'Светлая',
+      scale: 'Масштаб интерфейса',
+      checkUpdates: 'Проверить обновления',
+    },
+    command: {
+      placeholder: 'Команда, программа, расчёт (= 245*18) или вопрос ИИ...',
+      askAi: 'Спросить ИИ',
+      searchWeb: 'Искать в браузере',
+      calcResult: 'Калькулятор',
+      noResults: 'Ничего не найдено — нажмите Enter для поиска или вопроса ИИ',
+    },
+  },
+  en: {
+    tabs: {
+      home: 'Home',
+      clipboard: 'Clipboard',
+      shelf: 'Shelf',
+      text: 'Text',
+      chat: 'Chat',
+      note: 'Note',
+      weather: 'Weather',
+      controls: 'Controls',
+    },
+    header: {
+      dictate: 'Voice to text',
+      pin: 'Pin',
+      unpin: 'Unpin',
+      settings: 'Settings',
+      collapse: 'Collapse',
+    },
+    home: {
+      noTrack: 'Nothing playing',
+      noArtist: 'Start a media player or preview track',
+      switchPlayer: 'Switch player',
+      lyrics: 'Lyrics',
+      masterVolume: 'Master volume',
+      appMixer: 'App mixer',
+      actions: {
+        region: 'Region',
+        fullscreen: 'Full screen',
+        ocr: 'Screen OCR',
+        qr: 'QR code',
+        picker: 'Color picker',
+        cleanText: 'Plain text',
+        record: 'Record screen',
+        command: 'Command',
+      },
+      addShortcut: 'Add shortcut',
+      shortcutName: 'Label',
+      shortcutTarget: 'Path to .exe, folder, or URL',
+      shortcutKind: 'Type',
+      save: 'Add',
+      cancel: 'Cancel',
+    },
+    clipboard: {
+      searchPlaceholder: 'Search history',
+      clearAll: 'Clear unpinned',
+      all: 'All',
+      text: 'Text',
+      images: 'Images',
+      files: 'Files',
+      pinned: 'Pinned',
+      hint: 'Click — paste · Shift+click — copy only',
+      empty: 'Clipboard history is empty',
+      pin: 'Pin',
+      unpin: 'Unpin',
+      cleanCopy: 'Plain text',
+      showFolder: 'Show in folder',
+      makeQr: 'QR code',
+      pastedToast: 'Copied and pasted to active window',
+    },
+    shelf: {
+      phone: 'Phone',
+      connected: 'connected',
+      notConnected: 'not connected',
+      phoneDesc: 'Photos, files, and text from your phone via QR code over local Wi-Fi',
+      connect: 'Connect',
+      disconnect: 'Disconnect',
+      dragAll: 'Drag all',
+      clear: 'Clear',
+      hint: 'Drag a file into any window · double-click to open',
+      empty: 'Drop files here or send from your phone',
+      dropPrompt: 'Release files to place on the shelf',
+      fromPhone: 'Phone',
+      fromPc: 'PC',
+    },
+    text: {
+      placeholder: 'Paste or type text to transform...',
+      tools: 'Tools',
+      ai: 'AI',
+      pullClipboard: 'From clipboard',
+      copyResult: 'Copy result',
+      chars: 'chars',
+      noSpaces: 'no spaces',
+      words: 'words',
+      lines: 'lines',
+      actions: {
+        layout: 'Fix layout',
+        upper: 'UPPER',
+        lower: 'lower',
+        title: 'Title Case',
+        sentence: 'Sentence',
+        translit: 'Translit',
+        noNewlines: 'Join lines',
+        extraSpaces: 'Trim spaces',
+        jsonPretty: 'Format JSON',
+        jsonMin: 'Minify JSON',
+        toBase64: '→ Base64',
+        fromBase64: 'Base64 →',
+        urlEncode: 'URL encode',
+        qr: 'QR code',
+      },
+      aiActions: {
+        translateRuEn: 'Translate RU ↔ EN',
+        fixGrammar: 'Fix grammar',
+        shorten: 'Shorten',
+        formal: 'Professional tone',
+        explain: 'Explain simply',
+      },
+    },
+    chat: {
+      islandAi: 'Island',
+      newChat: 'New chat',
+      inputPlaceholder: 'Message AI...',
+      attach: 'Attach file or clipboard',
+      dictate: 'Dictate',
+      send: 'Send',
+      copy: 'Copy',
+      retry: 'Retry',
+      noKeyHint: 'Add an API key in Settings → AI or use a no-key web service.',
+      openSettings: 'Open AI Settings',
+    },
+    note: {
+      newFolder: 'New list',
+      folderPlaceholder: 'List name',
+      remindFromLine: 'Remind',
+      copyAll: 'Copy',
+      clear: 'Clear',
+      pause: 'Pause',
+      start: 'Start',
+      addOneMin: '+1 min',
+      reset: 'Reset',
+      until: 'until',
+      total: 'total',
+      min: 'min',
+      reminders: 'Reminders',
+      reminderPlaceholder: 'Call mum tomorrow at 9',
+      noReminders: 'No upcoming reminders',
+      everyDay: 'every day',
+      weekdays: 'weekdays',
+    },
+    weather: {
+      feelsLike: 'Feels like',
+      today: 'Today',
+      hours: 'Hourly',
+      week: 'Weekly',
+      now: 'Now',
+      wind: 'WIND',
+      humidity: 'HUMIDITY',
+      pressure: 'PRESSURE',
+      sun: 'SUN',
+      precipitation: 'PRECIPITATION',
+      uvIndex: 'UV INDEX',
+      dewPoint: 'Dew point',
+      per24h: 'mm / 24h',
+      tomorrowTo: 'Tomorrow up to',
+      sourceMet: 'Data by MET Norway',
+      addCity: 'Add city',
+      searchCity: 'Search city...',
+      mmHg: 'mmHg',
+      ms: 'm/s',
+      mm: 'mm',
+      rising: '↑ rising',
+      falling: '↓ falling',
+      steady: '→ steady',
+    },
+    controls: {
+      wifi: 'Wi-Fi',
+      bluetooth: 'Bluetooth',
+      darkTheme: 'Dark theme',
+      battery: 'Battery',
+      enabled: 'On',
+      disabled: 'Off',
+      onBattery: 'On battery',
+      charging: 'Charging',
+      pluggedIn: 'Plugged in',
+      cpu: 'CPU',
+      ram: 'Memory',
+      gpu: 'GPU',
+      network: 'Network',
+      brightness: 'Monitor brightness',
+      lock: 'Lock',
+      sleep: 'Sleep',
+      restart: 'Restart',
+      shutdown: 'Shut down',
+      confirmTwice: 'Click again to confirm',
+    },
+    settings: {
+      version: 'Version 1.2.14',
+      autoSaved: 'Changes are saved automatically',
+      exitIsland: 'Quit Island',
+      collapsedPreview: 'Collapsed island',
+      sections: {
+        character: 'Character',
+        holidays: 'Holidays',
+        general: 'General',
+        hotkeys: 'Hotkeys',
+        ai: 'AI',
+        voice: 'Voice to text',
+        weather: 'Weather',
+        sound: 'Sound',
+        live_events: 'Live events',
+        clipboard: 'Clipboard',
+        modules: 'Modules',
+        updates: 'Updates',
+      },
+      language: 'Language',
+      languageHint: 'Default — match Windows',
+      asWindows: 'Match Windows',
+      autoStart: 'Launch with Windows',
+      hideFullscreen: 'Hide in fullscreen apps',
+      peekFullscreen: 'Peek over fullscreen when cursor touches top edge',
+      showCaptures: 'Show island in screenshots & screen recordings',
+      gpuAccel: 'GPU hardware acceleration',
+      autoHide: 'Auto-hide behind top edge',
+      throughMode: 'Click-through mode when collapsed',
+      notchMode: 'Notch mode (reserve top strip)',
+      themeLabel: 'Appearance',
+      themeSystem: 'Match Windows',
+      themeDark: 'Dark',
+      themeLight: 'Light',
+      scale: 'Interface scale',
+      checkUpdates: 'Check for updates',
+    },
+    command: {
+      placeholder: 'Command, app, math (= 245*18), or ask AI...',
+      askAi: 'Ask AI',
+      searchWeb: 'Search web',
+      calcResult: 'Calculator',
+      noResults: 'No local matches — press Enter to search or ask AI',
+    },
+  },
+};
+
+export function resolveLocale(mode: 'system' | 'ru' | 'en'): LocaleCode {
+  if (mode === 'ru' || mode === 'en') return mode;
+  if (typeof navigator !== 'undefined') {
+    const lang = navigator.language.toLowerCase();
+    return lang.startsWith('ru') ? 'ru' : 'en';
+  }
+  return 'ru';
+}

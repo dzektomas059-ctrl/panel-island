@@ -1,0 +1,330 @@
+import React, { useState } from 'react';
+import {
+  Wifi,
+  Bluetooth,
+  Contrast,
+  BatteryCharging,
+  List,
+  ArrowDown,
+  ArrowUp,
+  Sun,
+  Lock,
+  Moon,
+  RotateCcw,
+  Power,
+  Check,
+  Headphones,
+  Mouse,
+  Keyboard,
+} from 'lucide-react';
+import type { SystemControlsState, SystemMetrics } from '../../types/island';
+import type { Translations } from '../../i18n/translations';
+import { bridge } from '../../lib/bridge';
+
+interface ControlsTabProps {
+  controls: SystemControlsState;
+  metrics: SystemMetrics;
+  isLightTheme: boolean;
+  t: Translations;
+  onUpdateControls: (patch: Partial<SystemControlsState>) => void;
+  onToggleDarkTheme: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export const ControlsTab: React.FC<ControlsTabProps> = ({
+  controls,
+  metrics,
+  isLightTheme,
+  t,
+  onUpdateControls,
+  onToggleDarkTheme,
+  onNotify,
+}) => {
+  const [openMenu, setOpenMenu] = useState<'wifi' | 'bt' | null>(null);
+  const [confirmPower, setConfirmPower] = useState<'sleep' | 'restart' | 'shutdown' | null>(null);
+
+  const cardCls = isLightTheme
+    ? 'bg-[#ECEEF4] border border-black/8'
+    : 'bg-[#12151C] border border-[rgba(200,220,255,0.06)]';
+  const subCardCls = isLightTheme
+    ? 'bg-[#ECEEF4] hover:bg-[#E2E6F0] border border-black/8'
+    : 'bg-[#12151C] hover:bg-[#191D27] border border-[rgba(200,220,255,0.06)]';
+
+  const handlePowerClick = (action: 'lock' | 'sleep' | 'restart' | 'shutdown', label: string) => {
+    if (action === 'lock') {
+      bridge.triggerPowerAction('lock').catch(() => {});
+      onNotify(`${label}: команда отправлена`);
+      return;
+    }
+    if (confirmPower !== action) {
+      setConfirmPower(action);
+      setTimeout(() => setConfirmPower((cur) => (cur === action ? null : cur)), 3500);
+      return;
+    }
+    setConfirmPower(null);
+    bridge.triggerPowerAction(action).catch(() => {});
+    onNotify(`${label}: выполняется`);
+  };
+
+  return (
+    <div className="px-5 pb-4 space-y-3 h-full overflow-y-auto island-scroll select-none relative">
+      {/* Top 4 cards */}
+      <div className="grid grid-cols-4 gap-3">
+        {/* Wi-Fi */}
+        <div className={`${cardCls} rounded-[20px] p-3.5 relative flex flex-col justify-between min-h-[116px]`}>
+          <div className="flex items-start justify-between">
+            <button
+              type="button"
+              onClick={() => onUpdateControls({ wifiEnabled: !controls.wifiEnabled })}
+              aria-label="Переключить Wi-Fi"
+              className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                controls.wifiEnabled ? 'bg-[#7C96FF] text-[#08090C]' : 'bg-[#1F2430] text-[#858EA3]'
+              }`}
+            >
+              <Wifi className="w-4.5 h-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'wifi' ? null : 'wifi'))}
+              aria-label="Список Wi-Fi сетей"
+              className="w-7 h-7 rounded-full bg-[#1C202B] text-[#858EA3] hover:text-[#F2F5FB] flex items-center justify-center cursor-pointer"
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div>
+            <div className="text-[13.5px] font-semibold leading-tight">{t.controls.wifi}</div>
+            <div className="text-[11.5px] text-[#858EA3] truncate mt-0.5">
+              {controls.wifiEnabled ? controls.wifiSsid || t.controls.enabled : t.controls.disabled}
+            </div>
+          </div>
+
+          {openMenu === 'wifi' && (
+            <div className="absolute top-full left-0 mt-1.5 w-60 rounded-[18px] bg-[#161922] border border-[rgba(200,220,255,0.12)] p-2 z-30 shadow-2xl">
+              {controls.wifiNetworks.map((net) => (
+                <button
+                  key={net.ssid}
+                  type="button"
+                  onClick={() => {
+                    onUpdateControls({
+                      wifiEnabled: true,
+                      wifiSsid: net.ssid,
+                      wifiNetworks: controls.wifiNetworks.map((n) => ({
+                        ...n,
+                        connected: n.ssid === net.ssid,
+                      })),
+                    });
+                    setOpenMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#1F2430] flex items-center justify-between text-[12px] cursor-pointer"
+                >
+                  <span className="truncate font-medium">{net.ssid}</span>
+                  <span className="text-[#858EA3] tabular-nums flex items-center gap-1.5">
+                    {net.signal}%
+                    {net.connected && <Check className="w-3.5 h-3.5 text-[#6E87FF]" />}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Bluetooth */}
+        <div className={`${cardCls} rounded-[20px] p-3.5 relative flex flex-col justify-between min-h-[116px]`}>
+          <div className="flex items-start justify-between">
+            <button
+              type="button"
+              onClick={() => onUpdateControls({ bluetoothEnabled: !controls.bluetoothEnabled })}
+              aria-label="Переключить Bluetooth"
+              className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                controls.bluetoothEnabled ? 'bg-[#7C96FF] text-[#08090C]' : 'bg-[#1F2430] text-[#858EA3]'
+              }`}
+            >
+              <Bluetooth className="w-4.5 h-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'bt' ? null : 'bt'))}
+              aria-label="Список Bluetooth устройств"
+              className="w-7 h-7 rounded-full bg-[#1C202B] text-[#858EA3] hover:text-[#F2F5FB] flex items-center justify-center cursor-pointer"
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div>
+            <div className="text-[13.5px] font-semibold leading-tight">{t.controls.bluetooth}</div>
+            <div className="text-[11.5px] text-[#858EA3] mt-0.5">
+              {controls.bluetoothEnabled ? t.controls.enabled : t.controls.disabled}
+            </div>
+          </div>
+
+          {openMenu === 'bt' && (
+            <div className="absolute top-full left-0 mt-1.5 w-64 rounded-[18px] bg-[#161922] border border-[rgba(200,220,255,0.12)] p-2 z-30 shadow-2xl">
+              {controls.bluetoothDevices.map((dev) => (
+                <button
+                  key={dev.id}
+                  type="button"
+                  onClick={() => {
+                    onUpdateControls({
+                      bluetoothEnabled: true,
+                      bluetoothDevices: controls.bluetoothDevices.map((d) =>
+                        d.id === dev.id ? { ...d, connected: !d.connected } : d
+                      ),
+                    });
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#1F2430] flex items-center justify-between text-[12px] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    {dev.kind === 'headphones' && <Headphones className="w-3.5 h-3.5 text-[#858EA3]" />}
+                    {dev.kind === 'mouse' && <Mouse className="w-3.5 h-3.5 text-[#858EA3]" />}
+                    {dev.kind === 'keyboard' && <Keyboard className="w-3.5 h-3.5 text-[#858EA3]" />}
+                    <span className="truncate">{dev.name}</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-[#858EA3] flex items-center gap-1.5 shrink-0">
+                    {dev.batteryPct !== null && `${dev.batteryPct}%`}
+                    <span className={`w-2 h-2 rounded-full ${dev.connected ? 'bg-[#6E87FF]' : 'bg-[#545C70]'}`} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Dark Theme */}
+        <button
+          type="button"
+          onClick={onToggleDarkTheme}
+          className={`${subCardCls} rounded-[20px] p-3.5 text-left flex flex-col justify-between min-h-[116px] cursor-pointer`}
+        >
+          <div
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+              controls.windowsDarkTheme ? 'bg-[#7C96FF] text-[#08090C]' : 'bg-[#1F2430] text-[#858EA3]'
+            }`}
+          >
+            <Contrast className="w-4.5 h-4.5" />
+          </div>
+          <div>
+            <div className="text-[13.5px] font-semibold leading-tight">{t.controls.darkTheme}</div>
+            <div className="text-[11.5px] text-[#858EA3] mt-0.5">
+              {controls.windowsDarkTheme ? 'Включена' : 'Выключена'}
+            </div>
+          </div>
+        </button>
+
+        {/* Battery */}
+        <div className={`${cardCls} rounded-[20px] p-3.5 flex flex-col justify-between min-h-[116px]`}>
+          <div className="flex items-center gap-2">
+            <BatteryCharging className="w-5 h-5 text-[#F2F5FB]" />
+            <span className="text-[14px] font-semibold tabular-nums">{metrics.batteryPct}%</span>
+          </div>
+          <div>
+            <div className="text-[13.5px] font-semibold leading-tight">{t.controls.battery}</div>
+            <div className="text-[11.5px] text-[#858EA3] mt-0.5">
+              {metrics.batteryStatus === 'charging'
+                ? t.controls.charging
+                : metrics.batteryStatus === 'ac'
+                  ? t.controls.pluggedIn
+                  : t.controls.onBattery}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Middle row: System Metrics + Monitor Brightness */}
+      <div className="grid grid-cols-[1.25fr_1fr] gap-3">
+        {/* Metrics */}
+        <div className={`${cardCls} rounded-[18px] px-4 py-3 grid grid-cols-4 gap-3 items-center`}>
+          {[
+            { label: t.controls.cpu, pct: metrics.cpuPct },
+            { label: t.controls.ram, pct: metrics.ramPct },
+            { label: t.controls.gpu, pct: metrics.gpuPct },
+          ].map((m) => (
+            <div key={m.label}>
+              <div className="text-[14px] font-semibold tabular-nums">{m.pct} %</div>
+              <div className="h-1.5 w-full rounded-full bg-[#232836] my-1.5 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#7C96FF] transition-all duration-300"
+                  style={{ width: `${m.pct}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-[#858EA3]">{m.label}</div>
+            </div>
+          ))}
+          <div>
+            <div className="flex items-center gap-1 text-[12px] font-semibold tabular-nums">
+              <ArrowDown className="w-3 h-3 text-[#858EA3]" />
+              {metrics.netDownMbps.toFixed(1)} МБ/с
+            </div>
+            <div className="flex items-center gap-1 text-[11px] text-[#858EA3] tabular-nums mt-0.5">
+              <ArrowUp className="w-3 h-3" />
+              {Math.round(metrics.netUpKbps)} КБ/с
+            </div>
+            <div className="text-[11px] text-[#858EA3] mt-1">{t.controls.network}</div>
+          </div>
+        </div>
+
+        {/* Monitor Brightness */}
+        <div className={`${cardCls} rounded-[18px] px-4 py-3 flex items-center gap-3`}>
+          <Sun className="w-4.5 h-4.5 text-[#858EA3] shrink-0" />
+          <div className="flex-1 grid grid-cols-2 gap-3 min-w-0">
+            {controls.monitors.slice(0, 2).map((mon) => (
+              <div key={mon.id} className="min-w-0">
+                <div className="flex items-center justify-between text-[11.5px] mb-1.5 gap-1">
+                  <span className="truncate text-[#858EA3]">{mon.name}</span>
+                  <span className="tabular-nums text-[#858EA3] shrink-0">{mon.brightness} %</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={mon.brightness}
+                  aria-label={`Яркость ${mon.name}`}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onUpdateControls({
+                      monitors: controls.monitors.map((m) =>
+                        m.id === mon.id ? { ...m, brightness: val } : m
+                      ),
+                    });
+                  }}
+                  className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
+                  style={{
+                    background: `linear-gradient(to right, #F5A623 ${mon.brightness}%, rgba(133,142,163,0.25) ${mon.brightness}%)`,
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom 4 Power Buttons */}
+      <div className="grid grid-cols-4 gap-3">
+        {[
+          { id: 'lock' as const, icon: Lock, label: t.controls.lock },
+          { id: 'sleep' as const, icon: Moon, label: t.controls.sleep },
+          { id: 'restart' as const, icon: RotateCcw, label: t.controls.restart },
+          { id: 'shutdown' as const, icon: Power, label: t.controls.shutdown },
+        ].map((btn) => {
+          const Icon = btn.icon;
+          const armed = confirmPower === btn.id;
+          return (
+            <button
+              key={btn.id}
+              type="button"
+              onClick={() => handlePowerClick(btn.id, btn.label)}
+              className={`${subCardCls} rounded-[18px] py-4 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                armed ? 'ring-1 ring-[#EF4444] bg-[#EF4444]/15' : ''
+              }`}
+            >
+              <Icon className={`w-4.5 h-4.5 ${armed ? 'text-[#EF4444]' : 'text-[#858EA3]'}`} />
+              <span className="text-[12.5px] font-medium">
+                {armed ? 'Подтвердить?' : btn.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

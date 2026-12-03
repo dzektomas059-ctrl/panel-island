@@ -1,0 +1,216 @@
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+#[cfg(windows)]
+use windows::core::PCWSTR;
+#[cfg(windows)]
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+#[cfg(windows)]
+use windows::Win32::System::Registry::{RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ};
+#[cfg(windows)]
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+#[cfg(windows)]
+static PREV_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
+static INPUT_FOCUS_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+pub fn apply_overlay_window_styles(hwnd_raw: isize, show_in_captures: bool) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next_style = ex_style
+            | (WS_EX_TOPMOST.0 as isize)
+            | (WS_EX_TOOLWINDOW.0 as isize)
+            | (WS_EX_NOACTIVATE.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .ok();
+        let affinity = if show_in_captures {
+            WDA_NONE
+        } else {
+            WDA_EXCLUDEFROMCAPTURE
+        };
+        SetWindowDisplayAffinity(hwnd, affinity).ok();
+    }
+}
+
+#[cfg(windows)]
+pub fn set_capture_visibility(hwnd_raw: isize, show_in_captures: bool) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let affinity = if show_in_captures {
+            WDA_NONE
+        } else {
+            WDA_EXCLUDEFROMCAPTURE
+        };
+        SetWindowDisplayAffinity(hwnd, affinity).ok();
+    }
+}
+
+#[cfg(windows)]
+pub fn position_top_center(hwnd_raw: isize, width_logical: i32, offset_y_logical: i32) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
+        let scale = dpi / 96.0;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+            let phys_w = (width_logical as f64 * scale).round() as i32;
+            let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
+            let y = mi.rcMonitor.top + (offset_y_logical as f64 * scale).round() as i32;
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .ok();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn set_interactive_focus(hwnd_raw: isize, allow_input: bool) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if allow_input {
+            let fg = GetForegroundWindow();
+            if fg.0 != hwnd.0 && !fg.0.is_null() {
+                PREV_FOREGROUND_HWND.store(fg.0 as isize, Ordering::SeqCst);
+            }
+            let cleared = ex_style & !(WS_EX_NOACTIVATE.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cleared);
+            SetForegroundWindow(hwnd).ok();
+            INPUT_FOCUS_ALLOWED.store(true, Ordering::SeqCst);
+        } else {
+            let restored = ex_style | (WS_EX_NOACTIVATE.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored);
+            if INPUT_FOCUS_ALLOWED.swap(false, Ordering::SeqCst) {
+                let prev = PREV_FOREGROUND_HWND.load(Ordering::SeqCst);
+                if prev != 0 {
+                    SetForegroundWindow(HWND(prev as *mut _)).ok();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn is_foreground_fullscreen(self_hwnd_raw: isize) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg.0 as isize == self_hwnd_raw {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(fg, &mut cls);
+        let class_name = String::from_utf16_lossy(&cls[..len as usize]);
+        if class_name == "Progman" || class_name == "WorkerW" || class_name == "Shell_TrayWnd" {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(fg, &mut rect).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return false;
+        }
+        rect.left <= mi.rcMonitor.left
+            && rect.top <= mi.rcMonitor.top
+            && rect.right >= mi.rcMonitor.right
+            && rect.bottom >= mi.rcMonitor.bottom
+    }
+}
+
+#[cfg(windows)]
+pub fn is_cursor_at_top_edge(threshold_px: i32) -> bool {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_ok() {
+            return pt.y <= threshold_px;
+        }
+        false
+    }
+}
+
+#[cfg(windows)]
+pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    unsafe {
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+            .encode_utf16()
+            .collect();
+        let val_name: Vec<u16> = "Island\0".encode_utf16().collect();
+        let mut hkey = Default::default();
+        let res = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        );
+        if res != ERROR_SUCCESS {
+            return Err(format!("Failed to open Run key: {:?}", res));
+        }
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let quoted = format!("\"{}\"", exe.display());
+            let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
+            let byte_slice = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+            RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(byte_slice))
+                .ok()
+                .map_err(|e| e.to_string())?;
+        } else {
+            let _ = RegDeleteValueW(hkey, PCWSTR(val_name.as_ptr()));
+        }
+        let _ = RegCloseKey(hkey);
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_overlay_window_styles(_hwnd_raw: isize, _show_in_captures: bool) {}
+#[cfg(not(windows))]
+pub fn set_capture_visibility(_hwnd_raw: isize, _show_in_captures: bool) {}
+#[cfg(not(windows))]
+pub fn position_top_center(_hwnd_raw: isize, _width_logical: i32, _offset_y_logical: i32) {}
+#[cfg(not(windows))]
+pub fn set_interactive_focus(_hwnd_raw: isize, _allow_input: bool) {}
+#[cfg(not(windows))]
+pub fn is_foreground_fullscreen(_self_hwnd_raw: isize) -> bool { false }
+#[cfg(not(windows))]
+pub fn is_cursor_at_top_edge(_threshold_px: i32) -> bool { false }
+#[cfg(not(windows))]
+pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> { Ok(()) }
