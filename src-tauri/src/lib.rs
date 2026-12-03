@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod capture_ocr;
 mod clipboard_shelf;
 mod hotkeys_ai;
@@ -53,6 +55,55 @@ struct AppState {
 fn default_settings_json(autostart_enabled: bool) -> Value {
     let has_ai = hotkeys_ai::load_keyring_secret("ai").is_some();
     let has_stt = hotkeys_ai::load_keyring_secret("stt").is_some();
+    let live_events = json!({
+        "liquid_default": true,
+        "clock_battery": true,
+        "music": true,
+        "system_load": true,
+        "timer": true,
+        "privacy_mic_cam": true,
+        "voice_to_text": true,
+        "screen_record": true,
+        "download": true,
+        "shelf_files": true,
+        "character": true,
+        "holiday": true
+    });
+    let enabled_tabs = json!(["home", "clipboard", "shelf", "text", "chat", "note", "weather", "controls"]);
+    let ignored_apps = json!(["KeePassXC.exe", "1Password.exe", "Bitwarden.exe"]);
+    let ai_cfg = json!({
+        "provider": "groq",
+        "baseUrl": "https://api.groq.com/openai/v1",
+        "model": "llama-3.3-70b-versatile",
+        "hasKey": has_ai,
+        "proxyUrl": "",
+        "webMode": "island"
+    });
+    let stt_cfg = json!({
+        "provider": "groq",
+        "baseUrl": "https://api.groq.com/openai/v1",
+        "model": "whisper-large-v3-turbo",
+        "useAiKey": true,
+        "hasKey": has_stt,
+        "language": "auto",
+        "autoPaste": true
+    });
+    let hotkeys = json!([
+        { "id": "toggle_island", "action": "Открыть / скрыть остров", "keys": "Ctrl+Alt+I" },
+        { "id": "command_bar", "action": "Командная строка", "keys": "Alt+Space" },
+        { "id": "ai_chat", "action": "Чат ИИ", "keys": "Ctrl+Alt+A" },
+        { "id": "voice_to_text", "action": "Голос в текст", "keys": "Ctrl+Alt+D" },
+        { "id": "clipboard", "action": "История буфера", "keys": "Ctrl+Alt+V" },
+        { "id": "screenshot_region", "action": "Скриншот области", "keys": "Ctrl+Alt+S" },
+        { "id": "screenshot_full", "action": "Скриншот экрана", "keys": "Ctrl+Alt+Shift+S" },
+        { "id": "ocr", "action": "Текст с экрана (OCR)", "keys": "Ctrl+Alt+O" },
+        { "id": "qr_scan", "action": "QR-код с экрана", "keys": "Ctrl+Alt+Q" },
+        { "id": "color_picker", "action": "Пипетка", "keys": "Ctrl+Alt+C" },
+        { "id": "screen_record", "action": "Запись экрана", "keys": "Ctrl+Alt+R" },
+        { "id": "plain_paste", "action": "Вставить чистый текст", "keys": "Ctrl+Alt+Shift+V" },
+        { "id": "mic_mute", "action": "Микрофон вкл/выкл", "keys": "Ctrl+Alt+M" }
+    ]);
+
     json!({
         "language": "ru",
         "theme": "dark",
@@ -78,62 +129,20 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
         "holidayGarland": true,
         "musicPillStyle": "compact",
         "lyricsEnabled": true,
-        "liveEvents": {
-            "liquid_default": true,
-            "clock_battery": true,
-            "music": true,
-            "system_load": true,
-            "timer": true,
-            "privacy_mic_cam": true,
-            "voice_to_text": true,
-            "screen_record": true,
-            "download": true,
-            "shelf_files": true,
-            "character": true,
-            "holiday": true
-        },
+        "liveEvents": live_events,
         "clipboardLimit": 200,
         "clipboardRetentionDays": 30,
         "clipboardAutoPaste": true,
-        "clipboardIgnoredApps": ["KeePassXC.exe", "1Password.exe", "Bitwarden.exe"],
-        "enabledTabs": ["home", "clipboard", "shelf", "text", "chat", "note", "weather", "controls"],
+        "clipboardIgnoredApps": ignored_apps,
+        "enabledTabs": enabled_tabs,
         "homeShowPlayer": true,
         "homeShowVolume": true,
         "homeShowActions": true,
         "homeShowLauncher": true,
         "githubRepo": "exuupery/island",
-        "ai": {
-            "provider": "groq",
-            "baseUrl": "https://api.groq.com/openai/v1",
-            "model": "llama-3.3-70b-versatile",
-            "hasKey": has_ai,
-            "proxyUrl": "",
-            "webMode": "island"
-        },
-        "stt": {
-            "provider": "groq",
-            "baseUrl": "https://api.groq.com/openai/v1",
-            "model": "whisper-large-v3-turbo",
-            "useAiKey": true,
-            "hasKey": has_stt,
-            "language": "auto",
-            "autoPaste": true
-        },
-        "hotkeys": [
-            { "id": "toggle_island", "action": "Открыть / скрыть остров", "keys": "Ctrl+Alt+I" },
-            { "id": "command_bar", "action": "Командная строка", "keys": "Alt+Space" },
-            { "id": "ai_chat", "action": "Чат ИИ", "keys": "Ctrl+Alt+A" },
-            { "id": "voice_to_text", "action": "Голос в текст", "keys": "Ctrl+Alt+D" },
-            { "id": "clipboard", "action": "История буфера", "keys": "Ctrl+Alt+V" },
-            { "id": "screenshot_region", "action": "Скриншот области", "keys": "Ctrl+Alt+S" },
-            { "id": "screenshot_full", "action": "Скриншот экрана", "keys": "Ctrl+Alt+Shift+S" },
-            { "id": "ocr", "action": "Текст с экрана (OCR)", "keys": "Ctrl+Alt+O" },
-            { "id": "qr_scan", "action": "QR-код с экрана", "keys": "Ctrl+Alt+Q" },
-            { "id": "color_picker", "action": "Пипетка", "keys": "Ctrl+Alt+C" },
-            { "id": "screen_record", "action": "Запись экрана", "keys": "Ctrl+Alt+R" },
-            { "id": "plain_paste", "action": "Вставить чистый текст", "keys": "Ctrl+Alt+Shift+V" },
-            { "id": "mic_mute", "action": "Микрофон вкл/выкл", "keys": "Ctrl+Alt+M" }
-        ]
+        "ai": ai_cfg,
+        "stt": stt_cfg,
+        "hotkeys": hotkeys
     })
 }
 
