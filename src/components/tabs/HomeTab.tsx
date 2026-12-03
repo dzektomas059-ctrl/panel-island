@@ -38,7 +38,7 @@ import type {
   SelectionOverlayMode,
 } from '../../types/island';
 import type { Translations } from '../../i18n/translations';
-import { bridge } from '../../lib/bridge';
+import { bridge, isTauriRuntime } from '../../lib/bridge';
 
 interface HomeTabProps {
   settings: IslandSettings;
@@ -58,6 +58,41 @@ interface HomeTabProps {
   onAddShortcut: (sc: Omit<LauncherShortcut, 'id'>) => void;
   onDeleteShortcut: (id: string) => void;
 }
+
+function makeCoverArtSvg(c1: string, c2: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="120" height="120" rx="20" fill="url(#g)"/><circle cx="60" cy="60" r="30" fill="rgba(255,255,255,0.14)"/><circle cx="60" cy="60" r="10" fill="rgba(8,9,12,0.55)"/></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const WEB_DEMO_TRACKS = [
+  {
+    id: 'demo-midnight',
+    sourceApp: 'Spotify',
+    title: 'Midnight Drive',
+    artist: 'Neon Harbor',
+    coverUrl: makeCoverArtSvg('#E11D64', '#4C1D95'),
+    accentColor: '#E11D64',
+    durationSec: 215,
+  },
+  {
+    id: 'demo-horizon',
+    sourceApp: 'Яндекс Музыка',
+    title: 'Cold Horizon',
+    artist: 'Klangwerk',
+    coverUrl: makeCoverArtSvg('#3B82F6', '#0F172A'),
+    accentColor: '#6E87FF',
+    durationSec: 194,
+  },
+  {
+    id: 'demo-amber',
+    sourceApp: 'Spotify',
+    title: 'Amber Dusk',
+    artist: 'Nordic Pulse',
+    coverUrl: makeCoverArtSvg('#F59E0B', '#7C2D12'),
+    accentColor: '#F5A623',
+    durationSec: 242,
+  },
+];
 
 function ShortcutIcon({ iconKey }: { iconKey: string }) {
   switch (iconKey) {
@@ -113,113 +148,45 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const [newTarget, setNewTarget] = useState('');
   const [newKind, setNewKind] = useState<'app' | 'folder' | 'url'>('app');
 
-  // Lightweight Web Audio synth engine for instant responsive playback in browser preview
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
+  const onMediaUpdateRef = useRef(onMediaUpdate);
+  onMediaUpdateRef.current = onMediaUpdate;
 
+  // Reset lyrics whenever the active track changes
   useEffect(() => {
-    if (gainNodeRef.current && audioCtxRef.current) {
-      const vol = audio.muted ? 0 : (audio.masterVolume / 100) * 0.08;
-      gainNodeRef.current.gain.setTargetAtTime(vol, audioCtxRef.current.currentTime, 0.05);
-    }
-  }, [audio.masterVolume, audio.muted]);
+    setLyricsText(null);
+    setShowLyrics(false);
+  }, [media.id, media.title]);
 
+  // Progress timer without recreating interval every second on positionSec changes
   useEffect(() => {
-    if (!media.isPlaying) {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      if (gainNodeRef.current && audioCtxRef.current) {
-        gainNodeRef.current.gain.setTargetAtTime(0, audioCtxRef.current.currentTime, 0.08);
-      }
-      return;
-    }
+    if (!media.isPlaying || media.durationSec <= 0) return;
 
-    timerRef.current = window.setInterval(() => {
-      onMediaUpdate({
-        ...media,
-        positionSec: media.positionSec + 1 >= media.durationSec ? 0 : media.positionSec + 1,
+    const id = window.setInterval(() => {
+      const cur = mediaRef.current;
+      if (!cur.isPlaying || cur.durationSec <= 0) return;
+      onMediaUpdateRef.current({
+        ...cur,
+        positionSec: cur.positionSec + 1 >= cur.durationSec ? 0 : cur.positionSec + 1,
       });
     }, 1000);
 
-    return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-    };
-  }, [media.isPlaying, media.positionSec, media.durationSec]);
+    return () => window.clearInterval(id);
+  }, [media.isPlaying, media.durationSec]);
 
   const togglePlayback = () => {
     bridge.mediaCommand('play_pause').catch(() => {});
-    const nextPlaying = !media.isPlaying;
-    if (nextPlaying && typeof window !== 'undefined' && window.AudioContext) {
-      try {
-        if (!audioCtxRef.current) {
-          const ctx = new AudioContext();
-          const osc = ctx.createOscillator();
-          const osc2 = ctx.createOscillator();
-          const filter = ctx.createBiquadFilter();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.value = 110;
-          osc2.type = 'triangle';
-          osc2.frequency.value = 164.81;
-          filter.type = 'lowpass';
-          filter.frequency.value = 420;
-          gain.gain.value = 0;
-          osc.connect(filter);
-          osc2.connect(filter);
-          filter.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start();
-          osc2.start();
-          audioCtxRef.current = ctx;
-          gainNodeRef.current = gain;
-        }
-        if (audioCtxRef.current.state === 'suspended') {
-          audioCtxRef.current.resume().catch(() => {});
-        }
-        if (gainNodeRef.current) {
-          const vol = audio.muted ? 0 : (audio.masterVolume / 100) * 0.04;
-          gainNodeRef.current.gain.setTargetAtTime(vol, audioCtxRef.current.currentTime, 0.12);
-        }
-      } catch {
-        // AudioContext blocked before gesture
-      }
-    }
-    onMediaUpdate({ ...media, isPlaying: nextPlaying });
+    onMediaUpdate({ ...media, isPlaying: !media.isPlaying });
   };
 
   const cycleTrack = (dir: 1 | -1) => {
-    bridge.mediaCommand(dir > 0 ? 'next' : 'prev').catch(() => {});
-    const tracks = [
-      {
-        id: 't1',
-        sourceApp: 'Spotify',
-        title: 'Midnight Drive',
-        artist: 'Neon Harbor',
-        accentColor: '#E11D64',
-        durationSec: 215,
-      },
-      {
-        id: 't2',
-        sourceApp: 'Яндекс Музыка',
-        title: 'Cold Horizon',
-        artist: 'Klangwerk',
-        accentColor: '#6E87FF',
-        durationSec: 194,
-      },
-      {
-        id: 't3',
-        sourceApp: 'Spotify',
-        title: 'Amber Dusk',
-        artist: 'Nordic Pulse',
-        accentColor: '#F5A623',
-        durationSec: 242,
-      },
-    ];
-    const idx = tracks.findIndex((x) => x.title === media.title);
-    const next = tracks[(idx + dir + tracks.length) % tracks.length];
+    if (isTauriRuntime()) {
+      bridge.mediaCommand(dir > 0 ? 'next' : 'prev').catch(() => {});
+      return;
+    }
+    const idx = WEB_DEMO_TRACKS.findIndex((x) => x.title === media.title);
+    const next = WEB_DEMO_TRACKS[(idx + dir + WEB_DEMO_TRACKS.length) % WEB_DEMO_TRACKS.length];
     onMediaUpdate({
       ...media,
       ...next,
@@ -232,6 +199,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     const next = !showLyrics;
     setShowLyrics(next);
     if (next && !lyricsText) {
+      if (!media.title.trim() || !media.artist.trim()) {
+        setLyricsText('Нет активного трека для поиска текста');
+        return;
+      }
       const res = await bridge.getLyrics(media.artist, media.title);
       setLyricsText(res.plainLyrics || res.syncedLyrics || `${media.title} — ${media.artist}\n(Текст песни не найден в LRCLIB)`);
     }
@@ -434,28 +405,32 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 >
                   <div className="text-[12px] font-semibold mb-2.5">{t.home.appMixer}</div>
                   <div className="space-y-2.5">
-                    {audio.sessions.map((sess) => (
-                      <div key={sess.pid} className="flex items-center gap-2.5">
-                        <span className="text-[12px] truncate w-24">{sess.name}</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={sess.muted ? 0 : sess.volume}
-                          aria-label={`Volume ${sess.name}`}
-                          onChange={(e) => {
-                            const vol = Number(e.target.value);
-                            onAudioChange({
-                              sessions: audio.sessions.map((s) =>
-                                s.pid === sess.pid ? { ...s, volume: vol, muted: false } : s
-                              ),
-                            });
-                          }}
-                          className="flex-1 h-1 rounded-full appearance-none bg-[#232836] accent-[#6E87FF] cursor-pointer"
-                        />
-                        <span className="text-[11px] tabular-nums text-[#858EA3] w-7 text-right">{sess.volume}</span>
-                      </div>
-                    ))}
+                    {audio.sessions.length === 0 ? (
+                      <div className="text-[11.5px] text-[#858EA3]">Активных аудио-сессий нет</div>
+                    ) : (
+                      audio.sessions.map((sess) => (
+                        <div key={sess.pid} className="flex items-center gap-2.5">
+                          <span className="text-[12px] truncate w-24">{sess.name}</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={sess.muted ? 0 : sess.volume}
+                            aria-label={`Volume ${sess.name}`}
+                            onChange={(e) => {
+                              const vol = Number(e.target.value);
+                              onAudioChange({
+                                sessions: audio.sessions.map((s) =>
+                                  s.pid === sess.pid ? { ...s, volume: vol, muted: false } : s
+                                ),
+                              });
+                            }}
+                            className="flex-1 h-1 rounded-full appearance-none bg-[#232836] accent-[#6E87FF] cursor-pointer"
+                          />
+                          <span className="text-[11px] tabular-nums text-[#858EA3] w-7 text-right">{sess.volume}</span>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               )}
@@ -592,16 +567,24 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             placeholder={t.home.shortcutTarget}
             className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-[#1F2430] text-[#F2F5FB] text-[12.5px] border border-white/10"
           />
-          <select
-            value={newKind}
-            onChange={(e) => setNewKind(e.target.value as 'app' | 'folder' | 'url')}
-            aria-label={t.home.shortcutKind}
-            className="px-2.5 py-1.5 rounded-xl bg-[#1F2430] text-[#F2F5FB] text-[12.5px] border border-white/10"
-          >
-            <option value="app">App</option>
-            <option value="folder">Folder</option>
-            <option value="url">URL</option>
-          </select>
+          <div className="inline-flex bg-[#0B0D12] p-1 rounded-xl border border-white/8" role="group" aria-label={t.home.shortcutKind}>
+            {([
+              ['app', 'App'],
+              ['folder', 'Folder'],
+              ['url', 'URL'],
+            ] as const).map(([kindId, label]) => (
+              <button
+                key={kindId}
+                type="button"
+                onClick={() => setNewKind(kindId)}
+                className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors ${
+                  newKind === kindId ? 'bg-[#232836] text-[#F2F5FB]' : 'text-[#858EA3] hover:text-[#F2F5FB]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={() => {

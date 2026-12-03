@@ -63,6 +63,16 @@ pub struct ShortcutRecord {
     pub hotkey: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherCityRecord {
+    pub id: String,
+    pub name: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
 pub struct AppStorage {
     pub conn: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -122,6 +132,12 @@ impl AppStorage {
               completed INTEGER NOT NULL DEFAULT 0,
               snoozed_until INTEGER
             );
+            CREATE TABLE IF NOT EXISTS chat_threads (
+              id TEXT PRIMARY KEY,
+              title TEXT NOT NULL,
+              messages_json TEXT NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS launcher_shortcuts (
               id TEXT PRIMARY KEY,
               name TEXT NOT NULL,
@@ -140,6 +156,17 @@ impl AppStorage {
             ",
         )
         .map_err(|e| e.to_string())?;
+
+        // Seed default Moscow city if weather_cities is empty
+        let city_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM weather_cities", [], |r| r.get(0))
+            .unwrap_or(0);
+        if city_count == 0 {
+            let _ = conn.execute(
+                "INSERT INTO weather_cities (id, name, country, lat, lon) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params!["city-moscow", "Москва", "RU", 55.7558_f64, 37.6173_f64],
+            );
+        }
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -161,6 +188,14 @@ impl AppStorage {
                 "INSERT INTO kv_store (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![key, value],
             )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_kv(&self, key: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute("DELETE FROM kv_store WHERE key = ?1", params![key])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -228,8 +263,186 @@ impl AppStorage {
 
     pub fn delete_clipboard(&self, id: &str) -> Result<(), String> {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        if id == "unpinned" {
+            guard
+                .execute("DELETE FROM clipboard_items WHERE pinned = 0", [])
+                .map_err(|e| e.to_string())?;
+        } else {
+            guard
+                .execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn insert_shelf_item(&self, item: &ShelfRecord) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
         guard
-            .execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
+            .execute(
+                "INSERT OR REPLACE INTO shelf_items (id, name, size_bytes, mime_type, ext, source, stored_path, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    item.id,
+                    item.name,
+                    item.size_bytes,
+                    item.mime_type,
+                    item.ext,
+                    item.source,
+                    item.stored_path,
+                    item.created_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_shelf_items(&self) -> Vec<ShelfRecord> {
+        let Ok(guard) = self.conn.lock() else { return vec![]; };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, name, size_bytes, mime_type, ext, source, stored_path, created_at
+             FROM shelf_items ORDER BY created_at DESC",
+        ) else {
+            return vec![];
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(ShelfRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                size_bytes: r.get(2)?,
+                mime_type: r.get(3)?,
+                ext: r.get(4)?,
+                source: r.get(5)?,
+                stored_path: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        }) else {
+            return vec![];
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn get_shelf_item(&self, id: &str) -> Option<ShelfRecord> {
+        let guard = self.conn.lock().ok()?;
+        guard
+            .query_row(
+                "SELECT id, name, size_bytes, mime_type, ext, source, stored_path, created_at FROM shelf_items WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(ShelfRecord {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        size_bytes: r.get(2)?,
+                        mime_type: r.get(3)?,
+                        ext: r.get(4)?,
+                        source: r.get(5)?,
+                        stored_path: r.get(6)?,
+                        created_at: r.get(7)?,
+                    })
+                },
+            )
+            .ok()
+    }
+
+    pub fn delete_shelf_item(&self, id: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        if id == "all" {
+            if let Ok(mut stmt) = guard.prepare("SELECT stored_path FROM shelf_items") {
+                if let Ok(paths) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for p in paths.flatten() {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+            guard
+                .execute("DELETE FROM shelf_items", [])
+                .map_err(|e| e.to_string())?;
+        } else {
+            if let Ok(path) = guard.query_row(
+                "SELECT stored_path FROM shelf_items WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            ) {
+                let _ = std::fs::remove_file(path);
+            }
+            guard
+                .execute("DELETE FROM shelf_items WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn list_weather_cities(&self) -> Vec<WeatherCityRecord> {
+        let Ok(guard) = self.conn.lock() else { return vec![]; };
+        let Ok(mut stmt) = guard.prepare("SELECT id, name, country, lat, lon FROM weather_cities") else {
+            return vec![];
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(WeatherCityRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                country: r.get(2)?,
+                lat: r.get(3)?,
+                lon: r.get(4)?,
+            })
+        }) else {
+            return vec![];
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn upsert_weather_city(&self, city: &WeatherCityRecord) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute(
+                "INSERT OR REPLACE INTO weather_cities (id, name, country, lat, lon) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![city.id, city.name, city.country, city.lat, city.lon],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_weather_city(&self, id: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute("DELETE FROM weather_cities WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_chat_threads(&self) -> Vec<serde_json::Value> {
+        let Ok(guard) = self.conn.lock() else { return vec![]; };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, title, messages_json, updated_at FROM chat_threads ORDER BY updated_at DESC",
+        ) else {
+            return vec![];
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let title: String = r.get(1)?;
+            let msgs_raw: String = r.get(2)?;
+            let updated_at: i64 = r.get(3)?;
+            let messages: serde_json::Value =
+                serde_json::from_str(&msgs_raw).unwrap_or_else(|_| serde_json::json!([]));
+            Ok(serde_json::json!({
+                "id": id,
+                "title": title,
+                "messages": messages,
+                "updatedAt": updated_at
+            }))
+        }) else {
+            return vec![];
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn upsert_chat_thread(&self, id: &str, title: &str, messages_json: &str, updated_at: i64) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute(
+                "INSERT INTO chat_threads (id, title, messages_json, updated_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET title = excluded.title, messages_json = excluded.messages_json, updated_at = excluded.updated_at",
+                params![id, title, messages_json, updated_at],
+            )
             .map_err(|e| e.to_string())?;
         Ok(())
     }

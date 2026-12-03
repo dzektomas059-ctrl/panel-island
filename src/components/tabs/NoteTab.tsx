@@ -71,6 +71,8 @@ export const NoteTab: React.FC<NoteTabProps> = ({
   onNotify,
 }) => {
   const [activeFolderId, setActiveFolderId] = useState(folders[0]?.id || 'folder-note');
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [newTaskText, setNewTaskText] = useState('');
   const [newFolderMode, setNewFolderMode] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -91,17 +93,39 @@ export const NoteTab: React.FC<NoteTabProps> = ({
     ? 'bg-[#ECEEF4] border border-black/8'
     : 'bg-[#12151C] border border-[rgba(200,220,255,0.06)]';
 
-  const addTask = () => {
-    if (!activeFolder || !newTaskText.trim()) return;
+  const resolveTargetTask = () => {
+    if (!activeFolder || activeFolder.tasks.length === 0) return null;
+    if (selectedTaskId) {
+      const found = activeFolder.tasks.find((tk) => tk.id === selectedTaskId);
+      if (found) return found;
+    }
+    return activeFolder.tasks[activeFolder.tasks.length - 1];
+  };
+
+  const selectedTask = resolveTargetTask();
+
+  const addTask = (opts?: { listType?: 'bullet' | 'ordered' }) => {
+    if (!activeFolder) return;
+    if (!newTaskText.trim()) {
+      if (opts?.listType) {
+        const target = resolveTargetTask();
+        if (target) {
+          toggleFormat('listType', opts.listType);
+        }
+      }
+      return;
+    }
+    const createdId = `task-${Date.now()}`;
     const updated: NoteFolder = {
       ...activeFolder,
       tasks: [
         ...activeFolder.tasks,
-        { id: `task-${Date.now()}`, text: newTaskText.trim(), done: false },
+        { id: createdId, text: newTaskText.trim(), done: false, listType: opts?.listType },
       ],
       updatedAt: Date.now(),
     };
     onSaveFolder(updated);
+    setSelectedTaskId(createdId);
     setNewTaskText('');
   };
 
@@ -114,14 +138,37 @@ export const NoteTab: React.FC<NoteTabProps> = ({
     });
   };
 
-  const cycleHighlight = (taskId: string) => {
-    if (!activeFolder) return;
+  const cycleHighlight = (taskId?: string) => {
+    if (!activeFolder || activeFolder.tasks.length === 0) return;
+    const tid = taskId || resolveTargetTask()?.id;
+    if (!tid) return;
     onSaveFolder({
       ...activeFolder,
       tasks: activeFolder.tasks.map((tk) => {
-        if (tk.id !== taskId) return tk;
+        if (tk.id !== tid) return tk;
         const next = tk.highlight === 'amber' ? 'blue' : tk.highlight === 'blue' ? undefined : 'amber';
         return { ...tk, highlight: next };
+      }),
+      updatedAt: Date.now(),
+    });
+  };
+
+  const toggleFormat = (
+    prop: 'bold' | 'italic' | 'strike' | 'listType',
+    listValue?: 'bullet' | 'ordered'
+  ) => {
+    if (!activeFolder || activeFolder.tasks.length === 0) return;
+    const target = resolveTargetTask();
+    if (!target) return;
+    setSelectedTaskId(target.id);
+    onSaveFolder({
+      ...activeFolder,
+      tasks: activeFolder.tasks.map((tk) => {
+        if (tk.id !== target.id) return tk;
+        if (prop === 'listType') {
+          return { ...tk, listType: tk.listType === listValue ? undefined : listValue };
+        }
+        return { ...tk, [prop]: !tk[prop] };
       }),
       updatedAt: Date.now(),
     });
@@ -149,7 +196,10 @@ export const NoteTab: React.FC<NoteTabProps> = ({
               <div key={f.id} className="inline-flex items-center shrink-0 group">
                 <button
                   type="button"
-                  onClick={() => setActiveFolderId(f.id)}
+                  onClick={() => {
+                    setActiveFolderId(f.id);
+                    setSelectedTaskId(null);
+                  }}
                   className={`px-3.5 py-1.5 rounded-full text-[12.5px] font-medium cursor-pointer transition-colors ${
                     active
                       ? isLightTheme
@@ -233,53 +283,105 @@ export const NoteTab: React.FC<NoteTabProps> = ({
                   className="w-full bg-transparent text-[14.5px] font-bold focus:outline-none"
                 />
 
-                <div className="space-y-2 pt-1">
-                  {activeFolder.tasks.map((tk) => (
-                    <div key={tk.id} className="flex items-center gap-2.5 group">
-                      <button
-                        type="button"
-                        onClick={() => toggleTask(tk.id)}
-                        aria-label={`Отметить ${tk.text}`}
-                        className={`w-4.5 h-4.5 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                          tk.done
-                            ? 'bg-[#F5A623] text-[#08090C]'
-                            : 'border border-[#545C70] hover:border-[#F5A623]'
+                <div className="space-y-1.5 pt-1">
+                  {activeFolder.tasks.map((tk, idx) => {
+                    const isSelected = selectedTask?.id === tk.id;
+                    const isEditing = editingTaskId === tk.id;
+                    const orderedNum =
+                      activeFolder.tasks
+                        .slice(0, idx + 1)
+                        .filter((item) => item.listType === 'ordered').length;
+                    return (
+                      <div
+                        key={tk.id}
+                        onClick={() => setSelectedTaskId(tk.id)}
+                        className={`flex items-center gap-2.5 group rounded-lg px-1.5 py-0.5 transition-colors ${
+                          isSelected ? 'bg-white/4' : ''
                         }`}
                       >
-                        {tk.done && <Check className="w-3 h-3 stroke-[3]" />}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleTask(tk.id);
+                          }}
+                          aria-label={`Отметить ${tk.text}`}
+                          className={`w-4.5 h-4.5 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                            tk.done
+                              ? 'bg-[#F5A623] text-[#08090C]'
+                              : 'border border-[#545C70] hover:border-[#F5A623]'
+                          }`}
+                        >
+                          {tk.done && <Check className="w-3 h-3 stroke-[3]" />}
+                        </button>
 
-                      <span
-                        onDoubleClick={() => cycleHighlight(tk.id)}
-                        className={`text-[13.5px] flex-1 leading-snug ${
-                          tk.done
-                            ? 'line-through text-[#545C70]'
-                            : tk.highlight === 'amber'
-                              ? 'bg-[#F5A623]/28 text-[#FDE68A] px-1.5 py-0.5 rounded-md'
-                              : tk.highlight === 'blue'
-                                ? 'bg-[#6E87FF]/28 text-[#C7D2FE] px-1.5 py-0.5 rounded-md'
-                                : ''
-                        }`}
-                      >
-                        {tk.text}
-                      </span>
+                        {tk.listType === 'bullet' && (
+                          <span className="text-[#858EA3] text-[14px] leading-none shrink-0">•</span>
+                        )}
+                        {tk.listType === 'ordered' && (
+                          <span className="text-[#858EA3] text-[12px] font-mono tabular-nums shrink-0">
+                            {orderedNum}.
+                          </span>
+                        )}
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSaveFolder({
-                            ...activeFolder,
-                            tasks: activeFolder.tasks.filter((x) => x.id !== tk.id),
-                            updatedAt: Date.now(),
-                          });
-                        }}
-                        aria-label="Удалить строку"
-                        className="opacity-0 group-hover:opacity-100 text-[#545C70] hover:text-[#EF4444] cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        {isEditing ? (
+                          <input
+                            value={tk.text}
+                            autoFocus
+                            onBlur={() => setEditingTaskId(null)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'Escape') setEditingTaskId(null);
+                            }}
+                            onChange={(e) =>
+                              onSaveFolder({
+                                ...activeFolder,
+                                tasks: activeFolder.tasks.map((x) =>
+                                  x.id === tk.id ? { ...x, text: e.target.value } : x
+                                ),
+                                updatedAt: Date.now(),
+                              })
+                            }
+                            className="flex-1 bg-transparent text-[13.5px] focus:outline-none"
+                          />
+                        ) : (
+                          <span
+                            onDoubleClick={() => setEditingTaskId(tk.id)}
+                            className={`text-[13.5px] flex-1 leading-snug cursor-text ${
+                              tk.bold ? 'font-bold' : ''
+                            } ${tk.italic ? 'italic' : ''} ${
+                              tk.done || tk.strike ? 'line-through' : ''
+                            } ${
+                              tk.done
+                                ? 'text-[#545C70]'
+                                : tk.highlight === 'amber'
+                                  ? 'bg-[#F5A623]/28 text-[#FDE68A] px-1.5 py-0.5 rounded-md'
+                                  : tk.highlight === 'blue'
+                                    ? 'bg-[#6E87FF]/28 text-[#C7D2FE] px-1.5 py-0.5 rounded-md'
+                                    : ''
+                            }`}
+                          >
+                            {tk.text}
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSaveFolder({
+                              ...activeFolder,
+                              tasks: activeFolder.tasks.filter((x) => x.id !== tk.id),
+                              updatedAt: Date.now(),
+                            });
+                          }}
+                          aria-label="Удалить строку"
+                          className="opacity-0 group-hover:opacity-100 text-[#545C70] hover:text-[#EF4444] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <form
@@ -327,21 +429,79 @@ export const NoteTab: React.FC<NoteTabProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => activeFolder && activeFolder.tasks[0] && cycleHighlight(activeFolder.tasks[activeFolder.tasks.length - 1].id)}
+                onClick={() => cycleHighlight()}
                 title="Выделить цветом"
                 aria-label="Выделить цветом"
-                className="p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer"
+                className={`p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer ${
+                  selectedTask?.highlight ? 'bg-white/10 text-[#F5A623]' : ''
+                }`}
               >
                 <Highlighter className="w-3.5 h-3.5" />
               </button>
-              <button type="button" onClick={addTask} title="Чекбокс" aria-label="Добавить задачу" className="p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer">
+              <button
+                type="button"
+                onClick={() => addTask()}
+                title="Чекбокс"
+                aria-label="Добавить задачу"
+                className="p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer"
+              >
                 <ListChecks className="w-3.5 h-3.5" />
               </button>
-              <span className="p-1.5 opacity-60"><Bold className="w-3.5 h-3.5" /></span>
-              <span className="p-1.5 opacity-60"><Italic className="w-3.5 h-3.5" /></span>
-              <span className="p-1.5 opacity-60"><Strikethrough className="w-3.5 h-3.5" /></span>
-              <span className="p-1.5 opacity-60"><List className="w-3.5 h-3.5" /></span>
-              <span className="p-1.5 opacity-60"><ListOrdered className="w-3.5 h-3.5" /></span>
+              <button
+                type="button"
+                onClick={() => toggleFormat('bold')}
+                title="Жирный"
+                aria-label="Жирный"
+                className={`p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer ${
+                  selectedTask?.bold ? 'bg-white/12 text-[#F2F5FB]' : ''
+                }`}
+              >
+                <Bold className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleFormat('italic')}
+                title="Курсив"
+                aria-label="Курсив"
+                className={`p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer ${
+                  selectedTask?.italic ? 'bg-white/12 text-[#F2F5FB]' : ''
+                }`}
+              >
+                <Italic className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleFormat('strike')}
+                title="Зачёркнутый"
+                aria-label="Зачёркнутый"
+                className={`p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer ${
+                  selectedTask?.strike ? 'bg-white/12 text-[#F2F5FB]' : ''
+                }`}
+              >
+                <Strikethrough className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => addTask({ listType: 'bullet' })}
+                title="Маркированный список"
+                aria-label="Маркированный список"
+                className={`p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer ${
+                  selectedTask?.listType === 'bullet' ? 'bg-white/12 text-[#F2F5FB]' : ''
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => addTask({ listType: 'ordered' })}
+                title="Нумерованный список"
+                aria-label="Нумерованный список"
+                className={`p-1.5 rounded-lg hover:bg-white/8 hover:text-[#F2F5FB] cursor-pointer ${
+                  selectedTask?.listType === 'ordered' ? 'bg-white/12 text-[#F2F5FB]' : ''
+                }`}
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             <div className="flex items-center gap-2">
@@ -349,9 +509,9 @@ export const NoteTab: React.FC<NoteTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const last = activeFolder?.tasks.find((x) => !x.done);
-                  if (last) {
-                    const parsed = parseNaturalReminder(last.text);
+                  const target = selectedTask && !selectedTask.done ? selectedTask : activeFolder?.tasks.find((x) => !x.done);
+                  if (target) {
+                    const parsed = parseNaturalReminder(target.text);
                     onAddReminder(parsed.cleanText, parsed.dueAt, parsed.repeatRule);
                     onNotify(`Напоминание создано: ${parsed.cleanText}`);
                   }

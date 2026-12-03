@@ -1,4 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +19,231 @@ pub struct SmtcMediaInfo {
     pub position_sec: f64,
     pub duration_sec: f64,
     pub volume: u32,
+}
+
+pub struct VoiceRecorderState {
+    pub active: Arc<AtomicBool>,
+    pub samples: Arc<Mutex<Vec<i16>>>,
+    pub sample_rate: Arc<Mutex<u32>>,
+    pub channels: Arc<Mutex<u16>>,
+}
+
+impl Default for VoiceRecorderState {
+    fn default() -> Self {
+        Self {
+            active: Arc::new(AtomicBool::new(false)),
+            samples: Arc::new(Mutex::new(Vec::new())),
+            sample_rate: Arc::new(Mutex::new(16_000)),
+            channels: Arc::new(Mutex::new(1)),
+        }
+    }
+}
+
+pub fn start_cpal_capture(state: &VoiceRecorderState, app: AppHandle) -> Result<(), String> {
+    if state.active.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Ok(mut buf) = state.samples.lock() {
+        buf.clear();
+    }
+
+    let active_flag = state.active.clone();
+    let samples_buf = state.samples.clone();
+    let sr_holder = state.sample_rate.clone();
+    let ch_holder = state.channels.clone();
+
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+
+    std::thread::spawn(move || {
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        use cpal::SampleFormat;
+
+        let host = cpal::default_host();
+        let Some(device) = host.default_input_device() else {
+            active_flag.store(false, Ordering::SeqCst);
+            let _ = tx.send(Err("Микрофон не найден".into()));
+            return;
+        };
+        let Ok(config) = device.default_input_config() else {
+            active_flag.store(false, Ordering::SeqCst);
+            let _ = tx.send(Err("Не удалось получить конфигурацию микрофона".into()));
+            return;
+        };
+
+        let sample_format = config.sample_format();
+        let sr = config.sample_rate().0;
+        let ch = config.channels();
+        if let Ok(mut g) = sr_holder.lock() {
+            *g = sr;
+        }
+        if let Ok(mut g) = ch_holder.lock() {
+            *g = ch;
+        }
+
+        let stream_config: cpal::StreamConfig = config.into();
+        let buf_cb = samples_buf.clone();
+        let active_cb = active_flag.clone();
+        let app_cb = app.clone();
+        let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
+
+        let err_fn = |err| {
+            eprintln!("cpal input error: {err}");
+        };
+
+        let emit_rms = move |rms: f32| {
+            if let Ok(mut ts) = last_emit.lock() {
+                if ts.elapsed() >= std::time::Duration::from_millis(80) {
+                    *ts = std::time::Instant::now();
+                    let _ = app_cb.emit("island://voice-rms", serde_json::json!({ "rms": rms.min(1.0) }));
+                }
+            }
+        };
+
+        let stream_res = match sample_format {
+            SampleFormat::F32 => {
+                let emit_rms_c = emit_rms.clone();
+                device.build_input_stream(
+                    &stream_config,
+                    move |data: &[f32], _| {
+                        if !active_cb.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let mut sum_sq = 0.0f64;
+                        if let Ok(mut guard) = buf_cb.lock() {
+                            for &s in data {
+                                let clamped = s.clamp(-1.0, 1.0);
+                                sum_sq += (clamped * clamped) as f64;
+                                guard.push((clamped * 32767.0) as i16);
+                            }
+                        }
+                        if !data.is_empty() {
+                            let rms = ((sum_sq / data.len() as f64).sqrt() as f32) * 3.5;
+                            emit_rms_c(rms);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I16 => {
+                let emit_rms_c = emit_rms.clone();
+                device.build_input_stream(
+                    &stream_config,
+                    move |data: &[i16], _| {
+                        if !active_cb.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let mut sum_sq = 0.0f64;
+                        if let Ok(mut guard) = buf_cb.lock() {
+                            guard.extend_from_slice(data);
+                        }
+                        for &s in data {
+                            let n = (s as f64) / 32768.0;
+                            sum_sq += n * n;
+                        }
+                        if !data.is_empty() {
+                            let rms = ((sum_sq / data.len() as f64).sqrt() as f32) * 3.5;
+                            emit_rms_c(rms);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::U16 => {
+                let emit_rms_c = emit_rms;
+                device.build_input_stream(
+                    &stream_config,
+                    move |data: &[u16], _| {
+                        if !active_cb.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let mut sum_sq = 0.0f64;
+                        if let Ok(mut guard) = buf_cb.lock() {
+                            for &s in data {
+                                let signed = (s as i32 - 32768) as i16;
+                                let n = (signed as f64) / 32768.0;
+                                sum_sq += n * n;
+                                guard.push(signed);
+                            }
+                        }
+                        if !data.is_empty() {
+                            let rms = ((sum_sq / data.len() as f64).sqrt() as f32) * 3.5;
+                            emit_rms_c(rms);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            _ => {
+                active_flag.store(false, Ordering::SeqCst);
+                let _ = tx.send(Err("Неподдерживаемый формат аудио".into()));
+                return;
+            }
+        };
+
+        let Ok(stream) = stream_res else {
+            active_flag.store(false, Ordering::SeqCst);
+            let _ = tx.send(Err("Не удалось открыть поток микрофона".into()));
+            return;
+        };
+        if stream.play().is_err() {
+            active_flag.store(false, Ordering::SeqCst);
+            let _ = tx.send(Err("Не удалось запустить запись микрофона".into()));
+            return;
+        }
+        let _ = tx.send(Ok(()));
+
+        while active_flag.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        drop(stream);
+    });
+
+    rx.recv().map_err(|_| "Audio thread failed".to_string())?
+}
+
+pub fn stop_cpal_capture_to_wav_base64(state: &VoiceRecorderState, cancel: bool) -> Result<Option<String>, String> {
+    use base64::Engine;
+    state.active.store(false, Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+
+    let samples = state
+        .samples
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    if cancel || samples.is_empty() {
+        return Ok(None);
+    }
+
+    let sample_rate = state.sample_rate.lock().map(|g| *g).unwrap_or(16_000);
+    let channels = state.channels.lock().map(|g| *g).unwrap_or(1);
+
+    let data_bytes_len = (samples.len() * 2) as u32;
+    let byte_rate = sample_rate * (channels as u32) * 2;
+    let block_align = channels * 2;
+
+    let mut wav = Vec::with_capacity(44 + data_bytes_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes_len.to_le_bytes());
+    for s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+
+    Ok(Some(base64::engine::general_purpose::STANDARD.encode(wav)))
 }
 
 #[cfg(windows)]

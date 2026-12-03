@@ -38,7 +38,7 @@ pub fn apply_overlay_window_styles(hwnd_raw: isize, show_in_captures: bool) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
         SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            Some(HWND_TOPMOST),
             0,
             0,
             0,
@@ -86,7 +86,7 @@ pub fn position_top_center(hwnd_raw: isize, width_logical: i32, offset_y_logical
             let y = mi.rcMonitor.top + (offset_y_logical as f64 * scale).round() as i32;
             SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 x,
                 y,
                 0,
@@ -95,6 +95,73 @@ pub fn position_top_center(hwnd_raw: isize, width_logical: i32, offset_y_logical
             )
             .ok();
         }
+    }
+}
+
+#[cfg(windows)]
+pub fn set_selection_fullscreen(hwnd_raw: isize, active: bool, normal_w_logical: i32, normal_h_logical: i32) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
+        let scale = dpi / 96.0;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            if active {
+                let w = mi.rcMonitor.right - mi.rcMonitor.left;
+                let h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    mi.rcMonitor.left,
+                    mi.rcMonitor.top,
+                    w,
+                    h,
+                    0u32.into(),
+                )
+                .ok();
+                set_interactive_focus(hwnd_raw, true);
+            } else {
+                let phys_w = (normal_w_logical as f64 * scale).round() as i32;
+                let phys_h = (normal_h_logical as f64 * scale).round() as i32;
+                let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+                let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
+                let y = mi.rcMonitor.top + (8.0 * scale).round() as i32;
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    phys_w,
+                    phys_h,
+                    SWP_NOACTIVATE,
+                )
+                .ok();
+                set_interactive_focus(hwnd_raw, false);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn get_cursor_and_window_pos(hwnd_raw: isize) -> Option<(i32, i32, i32, i32, i32, f64)> {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
+        let scale = dpi / 96.0;
+        let width_px = rect.right - rect.left;
+        Some((pt.x, pt.y, rect.left, rect.top, width_px, scale))
     }
 }
 
@@ -180,7 +247,7 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
         let res = RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_SET_VALUE,
             &mut hkey,
         );
@@ -192,7 +259,7 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
             let quoted = format!("\"{}\"", exe.display());
             let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
             let byte_slice = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-            let set_res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(byte_slice));
+            let set_res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), None, REG_SZ, Some(byte_slice));
             if set_res != ERROR_SUCCESS {
                 let _ = RegCloseKey(hkey);
                 return Err(format!("Failed to set Run key: {:?}", set_res));
@@ -217,7 +284,7 @@ pub fn get_windows_autostart() -> bool {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_READ,
             &mut hkey,
         ) != ERROR_SUCCESS
@@ -245,6 +312,10 @@ pub fn apply_overlay_window_styles(_hwnd_raw: isize, _show_in_captures: bool) {}
 pub fn set_capture_visibility(_hwnd_raw: isize, _show_in_captures: bool) {}
 #[cfg(not(windows))]
 pub fn position_top_center(_hwnd_raw: isize, _width_logical: i32, _offset_y_logical: i32) {}
+#[cfg(not(windows))]
+pub fn set_selection_fullscreen(_hwnd_raw: isize, _active: bool, _normal_w_logical: i32, _normal_h_logical: i32) {}
+#[cfg(not(windows))]
+pub fn get_cursor_and_window_pos(_hwnd_raw: isize) -> Option<(i32, i32, i32, i32, i32, f64)> { None }
 #[cfg(not(windows))]
 pub fn set_interactive_focus(_hwnd_raw: isize, _allow_input: bool) {}
 #[cfg(not(windows))]

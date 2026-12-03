@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Smile,
   Snowflake,
@@ -35,10 +35,11 @@ import type {
 import type { Translations } from '../i18n/translations';
 import { CHARACTER_CATALOG, CharacterRenderer } from './CharacterRenderer';
 import { LiquidEdgeCanvas } from './LiquidEdgeCanvas';
-import { bridge } from '../lib/bridge';
+import { bridge, isTauriRuntime } from '../lib/bridge';
 
 interface SettingsModalProps {
   initialSection?: SettingsSectionId;
+  embeddedWindow?: boolean;
   settings: IslandSettings;
   audio: AudioState;
   cities: WeatherCity[];
@@ -125,6 +126,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialSection = 'general',
+  embeddedWindow = false,
   settings,
   audio,
   cities,
@@ -138,9 +140,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ section?: SettingsSectionId }>('island://settings-section', (ev) => {
+          if (ev.payload?.section) {
+            setSection(ev.payload.section);
+          }
+        })
+      )
+      .then((u) => {
+        unlisten = u;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   const [previewReaction, setPreviewReaction] = useState<CharacterReaction>('idle');
   const [aiKeyInput, setAiKeyInput] = useState('');
@@ -167,12 +189,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div
       data-testid="settings-window"
-      className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      className={
+        embeddedWindow
+          ? 'w-screen h-screen bg-transparent p-2 flex items-center justify-center'
+          : 'fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4'
+      }
+      onClick={embeddedWindow ? undefined : onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[920px] h-[640px] rounded-[24px] bg-[#0E1016] border border-[rgba(200,220,255,0.1)] shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden text-[#F2F5FB]"
+        className={
+          embeddedWindow
+            ? 'w-full h-full rounded-[22px] bg-[#0E1016] border border-[rgba(200,220,255,0.12)] shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden text-[#F2F5FB]'
+            : 'w-full max-w-[920px] h-[640px] rounded-[24px] bg-[#0E1016] border border-[rgba(200,220,255,0.1)] shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden text-[#F2F5FB]'
+        }
       >
         {/* Left Sidebar */}
         <aside className="bg-[#0B0D12] border-r border-white/6 p-4 flex flex-col justify-between min-h-0">

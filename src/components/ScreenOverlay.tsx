@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, Check, Pipette, QrCode, ScanText, Crop } from 'lucide-react';
 import jsQR from 'jsqr';
 import type { SelectionOverlayMode } from '../types/island';
+import { bridge, isTauriRuntime } from '../lib/bridge';
 
 interface ScreenOverlayProps {
   mode: SelectionOverlayMode | null;
@@ -10,6 +11,7 @@ interface ScreenOverlayProps {
   onOcrResult: (text: string) => void;
   onQrResult: (text: string) => void;
   onColorPicked: (hex: string, rgb: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
@@ -19,19 +21,72 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
   onOcrResult,
   onQrResult,
   onColorPicked,
+  onError,
 }) => {
+  const isTauri = isTauriRuntime();
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragEnd, setDragEnd] = useState<{ x: number; y: number } | null>(null);
   const [cursorPos, setCursorPos] = useState({ x: 320, y: 240 });
   const [hoverHex, setHoverHex] = useState('#6E87FF');
+  const [hoverRgb, setHoverRgb] = useState('rgb(110, 135, 255)');
+  const [hiddenForCapture, setHiddenForCapture] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
+
   const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   useEffect(() => {
     if (!mode) return;
+    let cancelled = false;
+    setFrameReady(false);
+    setHiddenForCapture(false);
+    setDragStart(null);
+    setDragEnd(null);
 
-    // Color picker uses native EyeDropper if supported in Chromium/WebView2
+    const drawImageToSnapshot = (dataUrl: string) => {
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        const canvas = snapshotCanvasRef.current;
+        if (!canvas) return;
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          setFrameReady(true);
+        }
+      };
+      img.src = dataUrl;
+    };
+
+    if (isTauri) {
+      (async () => {
+        try {
+          const full = await bridge.captureFullscreen();
+          if (cancelled) return;
+          originRef.current = { x: full.originX ?? 0, y: full.originY ?? 0 };
+          drawImageToSnapshot(full.dataUrl);
+          await bridge.setSelectionFullscreen(true);
+        } catch (err) {
+          if (!cancelled) {
+            onError?.(err instanceof Error ? err.message : 'Не удалось захватить экран');
+            onClose();
+          }
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+        bridge.setSelectionFullscreen(false).catch(() => {});
+      };
+    }
+
+    // Web preview path: EyeDropper for color picker if supported; otherwise real getDisplayMedia frame
     if (mode === 'color_picker' && typeof window !== 'undefined' && 'EyeDropper' in window) {
-      const ed = new (window as unknown as { EyeDropper: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper();
+      const ed = new (window as unknown as {
+        EyeDropper: new () => { open: () => Promise<{ sRGBHex: string }> };
+      }).EyeDropper();
       ed.open()
         .then((res) => {
           const hex = res.sRGBHex.toUpperCase();
@@ -42,11 +97,76 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
           onClose();
         })
         .catch(() => onClose());
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [mode]);
+
+    (async () => {
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        onError?.('Браузер не поддерживает захват экрана (getDisplayMedia)');
+        onClose();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        video.muted = true;
+        await video.play();
+        await new Promise((r) => window.requestAnimationFrame(() => r(null)));
+        if (!cancelled && snapshotCanvasRef.current) {
+          const canvas = snapshotCanvasRef.current;
+          canvas.width = video.videoWidth || window.innerWidth;
+          canvas.height = video.videoHeight || window.innerHeight;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            setFrameReady(true);
+          }
+        }
+        stream.getTracks().forEach((tr) => tr.stop());
+      } catch {
+        if (!cancelled) {
+          onError?.('Доступ к захвату экрана отклонён браузером');
+          onClose();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, isTauri]);
 
   if (!mode) return null;
+
+  const sampleCanvasPixel = (clientX: number, clientY: number) => {
+    const canvas = snapshotCanvasRef.current;
+    if (!canvas || !frameReady || canvas.width === 0 || canvas.height === 0) return null;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    let px: number;
+    let py: number;
+    if (isTauri) {
+      const dpr = window.devicePixelRatio || 1;
+      const sx = Math.round((window.screenX + clientX) * dpr) - originRef.current.x;
+      const sy = Math.round((window.screenY + clientY) * dpr) - originRef.current.y;
+      px = Math.max(0, Math.min(canvas.width - 1, sx));
+      py = Math.max(0, Math.min(canvas.height - 1, sy));
+    } else {
+      const scaleX = canvas.width / Math.max(1, window.innerWidth);
+      const scaleY = canvas.height / Math.max(1, window.innerHeight);
+      px = Math.max(0, Math.min(canvas.width - 1, Math.round(clientX * scaleX)));
+      py = Math.max(0, Math.min(canvas.height - 1, Math.round(clientY * scaleY)));
+    }
+
+    const d = ctx.getImageData(px, py, 1, 1).data;
+    const hex = `#${[d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    const rgb = `rgb(${d[0]}, ${d[1]}, ${d[2]})`;
+    return { hex, rgb };
+  };
 
   const rect =
     dragStart && dragEnd
@@ -63,33 +183,89 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       onClose();
       return;
     }
-    // Render crisp synthetic or captured frame from page canvas/DOM
-    const out = document.createElement('canvas');
-    out.width = Math.round(rect.width);
-    out.height = Math.round(rect.height);
-    const ctx = out.getContext('2d');
-    if (ctx) {
-      const grad = ctx.createLinearGradient(0, 0, out.width, out.height);
-      grad.addColorStop(0, '#12151C');
-      grad.addColorStop(0.5, '#1F2937');
-      grad.addColorStop(1, '#08090C');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, out.width, out.height);
-      ctx.fillStyle = '#F2F5FB';
-      ctx.font = '600 15px system-ui';
-      ctx.fillText(`Island Capture ${out.width}×${out.height}`, 16, 32);
 
-      if (mode === 'qr_scan') {
-        const imgData = ctx.getImageData(0, 0, out.width, out.height);
-        const decoded = jsQR(imgData.data, out.width, out.height);
-        onQrResult(decoded?.data || 'https://github.com/exuupery/island');
-      } else if (mode === 'ocr') {
-        onOcrResult(`Распознанный текст (${out.width}×${out.height}):\nIsland Dynamic Overlay`);
-      } else {
-        onCapturedImage(out.toDataURL('image/png'), out.width, out.height);
+    if (isTauri) {
+      const dpr = window.devicePixelRatio || 1;
+      const sx = Math.round((window.screenX + rect.left) * dpr);
+      const sy = Math.round((window.screenY + rect.top) * dpr);
+      const sw = Math.max(4, Math.round(rect.width * dpr));
+      const sh = Math.max(4, Math.round(rect.height * dpr));
+
+      setHiddenForCapture(true);
+      await new Promise((r) => window.setTimeout(r, 45));
+
+      try {
+        if (mode === 'qr_scan') {
+          const decoded = await bridge.scanQrRegion(sx, sy, sw, sh);
+          onQrResult(decoded);
+        } else if (mode === 'ocr') {
+          const text = await bridge.ocrRegion(sx, sy, sw, sh);
+          if (!text.trim()) {
+            onError?.('Текст в выбранной области не найден');
+          } else {
+            onOcrResult(text);
+          }
+        } else {
+          const res = await bridge.captureRegion(sx, sy, sw, sh);
+          onCapturedImage(res.dataUrl, res.width, res.height);
+        }
+      } catch (err) {
+        onError?.(err instanceof Error ? err.message : 'Ошибка обработки выбранной области');
+      } finally {
+        onClose();
       }
+      return;
     }
-    onClose();
+
+    // Web preview path: crop real captured desktop frame
+    const src = snapshotCanvasRef.current;
+    if (!src || !frameReady) {
+      onError?.('Кадр экрана ещё не готов');
+      onClose();
+      return;
+    }
+
+    const scaleX = src.width / Math.max(1, window.innerWidth);
+    const scaleY = src.height / Math.max(1, window.innerHeight);
+    const sx = Math.max(0, Math.round(rect.left * scaleX));
+    const sy = Math.max(0, Math.round(rect.top * scaleY));
+    const sw = Math.max(4, Math.min(src.width - sx, Math.round(rect.width * scaleX)));
+    const sh = Math.max(4, Math.min(src.height - sy, Math.round(rect.height * scaleY)));
+
+    const out = document.createElement('canvas');
+    out.width = sw;
+    out.height = sh;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      onClose();
+      return;
+    }
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    if (mode === 'qr_scan') {
+      const imgData = ctx.getImageData(0, 0, sw, sh);
+      const decoded = jsQR(imgData.data, sw, sh);
+      if (decoded?.data) {
+        onQrResult(decoded.data);
+      } else {
+        onError?.('QR-код не найден в выбранной области');
+      }
+      onClose();
+    } else if (mode === 'ocr') {
+      const dataUrl = out.toDataURL('image/png');
+      const ocrRes = await bridge.ocrWebImage(dataUrl);
+      if (ocrRes.ok && ocrRes.text) {
+        onOcrResult(ocrRes.text);
+      } else if (ocrRes.error === 'NO_OCR_KEY') {
+        onError?.('Для OCR в браузере задайте API-ключ ИИ в Настройках → ИИ');
+      } else {
+        onError?.(ocrRes.error || 'Текст в выбранной области не найден');
+      }
+      onClose();
+    } else {
+      onCapturedImage(out.toDataURL('image/png'), out.width, out.height);
+      onClose();
+    }
   };
 
   return (
@@ -98,12 +274,38 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       onMouseMove={(e) => {
         setCursorPos({ x: e.clientX, y: e.clientY });
         if (dragStart) setDragEnd({ x: e.clientX, y: e.clientY });
-        const hue = Math.round(((e.clientX + e.clientY) % 360));
-        setHoverHex(`#${hue.toString(16).padStart(2, '0')}87FF`.slice(0, 7).toUpperCase());
-      }}
-      onMouseDown={(e) => {
         if (mode === 'color_picker') {
-          onColorPicked(hoverHex, 'rgb(110, 135, 255)');
+          const sampled = sampleCanvasPixel(e.clientX, e.clientY);
+          if (sampled) {
+            setHoverHex(sampled.hex);
+            setHoverRgb(sampled.rgb);
+          }
+        }
+      }}
+      onMouseDown={async (e) => {
+        if (mode === 'color_picker') {
+          if (isTauri) {
+            const dpr = window.devicePixelRatio || 1;
+            const sx = Math.round((window.screenX + e.clientX) * dpr);
+            const sy = Math.round((window.screenY + e.clientY) * dpr);
+            setHiddenForCapture(true);
+            await new Promise((r) => window.setTimeout(r, 35));
+            try {
+              const res = await bridge.pickScreenColor(sx, sy);
+              onColorPicked(res.hex, res.rgb);
+            } catch {
+              const sampled = sampleCanvasPixel(e.clientX, e.clientY);
+              if (sampled) onColorPicked(sampled.hex, sampled.rgb);
+              else onError?.('Не удалось прочитать цвет пикселя');
+            }
+          } else {
+            const sampled = sampleCanvasPixel(e.clientX, e.clientY);
+            if (sampled) {
+              onColorPicked(sampled.hex, sampled.rgb);
+            } else {
+              onError?.('Кадр экрана недоступен для пипетки');
+            }
+          }
           onClose();
           return;
         }
@@ -113,12 +315,22 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       onMouseUp={() => {
         if (mode !== 'color_picker') finalizeSelection();
       }}
-      className="fixed inset-0 z-[70] bg-black/45 cursor-crosshair select-none"
+      className={`fixed inset-0 z-[70] cursor-crosshair select-none transition-opacity duration-75 ${
+        hiddenForCapture ? 'opacity-0 pointer-events-none' : 'bg-black/45'
+      }`}
     >
-      <canvas ref={snapshotCanvasRef} className="hidden" />
+      {/* Frozen clean desktop frame in Web preview (and off-screen pixel source in Tauri) */}
+      <canvas
+        ref={snapshotCanvasRef}
+        className={isTauri ? 'hidden' : 'fixed inset-0 w-full h-full object-cover pointer-events-none opacity-90'}
+      />
+
+      {!isTauri && frameReady && (
+        <div className="fixed inset-0 bg-black/35 pointer-events-none" />
+      )}
 
       {/* Top instruction badge */}
-      <div className="fixed top-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-[#0B0D12]/95 border border-white/15 text-[#F2F5FB] text-[12.5px] flex items-center gap-2.5 shadow-xl">
+      <div className="fixed top-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-[#0B0D12]/95 border border-white/15 text-[#F2F5FB] text-[12.5px] flex items-center gap-2.5 shadow-xl z-10">
         {mode === 'region_screenshot' && <Crop className="w-4 h-4 text-[#6E87FF]" />}
         {mode === 'ocr' && <ScanText className="w-4 h-4 text-[#6E87FF]" />}
         {mode === 'qr_scan' && <QrCode className="w-4 h-4 text-[#6E87FF]" />}
@@ -143,17 +355,18 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       {/* Magnifier for Color Picker */}
       {mode === 'color_picker' && (
         <div
-          className="fixed pointer-events-none w-24 h-24 rounded-full border-2 border-white/80 shadow-2xl flex items-center justify-center bg-[#12151C]"
+          className="fixed pointer-events-none w-24 h-24 rounded-full border-2 border-white/80 shadow-2xl flex flex-col items-center justify-center gap-1 bg-[#12151C] z-10"
           style={{ left: cursorPos.x + 18, top: cursorPos.y + 18 }}
         >
-          <div className="w-6 h-6 rounded-md border border-white" style={{ backgroundColor: hoverHex }} />
+          <div className="w-7 h-7 rounded-md border border-white" style={{ backgroundColor: hoverHex }} />
+          <span className="text-[10px] font-mono text-[#F2F5FB]">{hoverHex}</span>
         </div>
       )}
 
       {/* Selection Rectangle */}
       {rect && (
         <div
-          className="fixed border-2 border-[#6E87FF] bg-[#6E87FF]/12 pointer-events-none"
+          className="fixed border-2 border-[#6E87FF] bg-[#6E87FF]/12 pointer-events-none z-10"
           style={{
             left: rect.left,
             top: rect.top,

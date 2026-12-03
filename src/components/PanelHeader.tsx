@@ -67,7 +67,7 @@ export const PanelHeader: React.FC<PanelHeaderProps> = ({
               onClick={() => onSelectTab(tabId)}
               aria-label={label}
               aria-current={isActive ? 'page' : undefined}
-              className={`inline-flex items-center justify-center gap-2 rounded-full transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer h-8 ${
+              className={`outline-none focus:outline-none focus-visible:outline-none inline-flex items-center justify-center gap-2 rounded-full transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer h-8 ${
                 isActive
                   ? isLightTheme
                     ? 'bg-black/10 text-[#0D111A] px-3.5 font-medium'
@@ -99,7 +99,7 @@ export const PanelHeader: React.FC<PanelHeaderProps> = ({
           onClick={onToggleVoice}
           aria-label={t.header.dictate}
           title={t.header.dictate}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+          className={`outline-none focus:outline-none focus-visible:outline-none w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
             voiceRecording
               ? 'bg-[#EF4444]/20 text-[#EF4444]'
               : isLightTheme
@@ -116,7 +116,7 @@ export const PanelHeader: React.FC<PanelHeaderProps> = ({
           aria-label={pinned ? t.header.unpin : t.header.pin}
           aria-pressed={pinned}
           title={pinned ? t.header.unpin : t.header.pin}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+          className={`outline-none focus:outline-none focus-visible:outline-none w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
             pinned
               ? isLightTheme
                 ? 'bg-black/10 text-[#0D111A]'
@@ -134,7 +134,7 @@ export const PanelHeader: React.FC<PanelHeaderProps> = ({
           onClick={onOpenSettings}
           aria-label={t.header.settings}
           title={t.header.settings}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+          className={`outline-none focus:outline-none focus-visible:outline-none w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
             isLightTheme
               ? 'text-[#5A647B] hover:text-[#0D111A] hover:bg-black/5'
               : 'text-[#858EA3] hover:text-[#F2F5FB] hover:bg-white/6'

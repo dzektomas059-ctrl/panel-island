@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { MapPin, RefreshCw, Plus, Search, X } from 'lucide-react';
+import { MapPin, RefreshCw, Plus, Search, X, ChevronDown, Check } from 'lucide-react';
 import type { WeatherCity, WeatherForecast } from '../../types/island';
 import type { Translations } from '../../i18n/translations';
 import { bridge } from '../../lib/bridge';
@@ -120,6 +120,7 @@ export const WeatherTab: React.FC<WeatherTabProps> = ({
 }) => {
   const [stripMode, setStripMode] = useState<'hours' | 'week'>('hours');
   const [showCitySearch, setShowCitySearch] = useState(false);
+  const [cityMenuOpen, setCityMenuOpen] = useState(false);
   const [searchQ, setSearchQ] = useState('');
   const [searchResults, setSearchResults] = useState<WeatherCity[]>([]);
 
@@ -190,30 +191,53 @@ export const WeatherTab: React.FC<WeatherTabProps> = ({
             />
           ))}
 
-        {/* Top Location Bar */}
-        <div className="flex items-center justify-between gap-1.5 relative z-10">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <MapPin className="w-3.5 h-3.5 shrink-0 text-white/80" />
-            <select
-              value={activeCity.id}
+        {/* Top Location Bar (Custom in-DOM city dropdown — avoids native OS <select> blur collapse) */}
+        <div className="flex items-center justify-between gap-1.5 relative z-20">
+          <div className="relative min-w-0">
+            <button
+              type="button"
+              onClick={() => setCityMenuOpen((o) => !o)}
               aria-label="Выбрать город"
-              onChange={(e) => {
-                const found = cities.find((c) => c.id === e.target.value);
-                if (found) onSelectCity(found);
-              }}
-              className="bg-transparent text-[14px] font-semibold focus:outline-none cursor-pointer truncate max-w-[128px]"
+              aria-expanded={cityMenuOpen}
+              className="inline-flex items-center gap-1.5 text-[14px] font-semibold cursor-pointer max-w-[140px] px-1.5 py-1 -ml-1.5 rounded-lg hover:bg-white/10 transition-colors"
             >
-              {cities.map((c) => (
-                <option key={c.id} value={c.id} className="bg-[#12151C] text-[#F2F5FB]">
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              <MapPin className="w-3.5 h-3.5 shrink-0 text-white/80" />
+              <span className="truncate">{activeCity.name}</span>
+              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-white/70" />
+            </button>
+
+            {cityMenuOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-44 rounded-xl bg-[#12151C] border border-white/12 shadow-2xl p-1 z-30 max-h-48 overflow-y-auto island-scroll">
+                {cities.map((c) => {
+                  const selected = c.id === activeCity.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectCity(c);
+                        setCityMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12.5px] flex items-center justify-between gap-2 cursor-pointer ${
+                        selected ? 'bg-[#6E87FF]/20 text-[#F2F5FB] font-medium' : 'text-[#CBD5E1] hover:bg-white/8'
+                      }`}
+                    >
+                      <span className="truncate">{c.name}</span>
+                      {selected && <Check className="w-3.5 h-3.5 text-[#6E87FF] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => setShowCitySearch((s) => !s)}
+              onClick={() => {
+                setCityMenuOpen(false);
+                setShowCitySearch((s) => !s);
+              }}
               aria-label={t.weather.addCity}
               title={t.weather.addCity}
               className="p-1.5 rounded-full hover:bg-white/12 text-white/80 hover:text-white cursor-pointer transition-colors"
@@ -344,7 +368,7 @@ export const WeatherTab: React.FC<WeatherTabProps> = ({
             className="flex-1 flex items-center gap-3 overflow-x-auto no-scrollbar pr-5 cursor-grab active:cursor-grabbing"
           >
             {stripMode === 'hours'
-              ? (forecast?.hourly || []).slice(0, 12).map((h, i) => (
+              ? (forecast?.hourly || []).slice(0, 24).map((h, i) => (
                   <div
                     key={h.timeIso || i}
                     className="flex flex-col items-center justify-between gap-1 min-w-[44px] shrink-0"
@@ -542,8 +566,8 @@ export const WeatherTab: React.FC<WeatherTabProps> = ({
               {(forecast?.precip24hMm ?? 0).toFixed(1).replace('.', ',')}{' '}
               <span className="text-[11px] font-normal text-[#858EA3]">{t.weather.per24h}</span>
             </div>
-            <div className="flex items-end gap-[3px] h-7">
-              {(forecast?.hourly || []).slice(0, 12).map((h, i) => (
+            <div className="flex items-end gap-[2px] h-7">
+              {(forecast?.hourly || []).slice(0, 24).map((h, i) => (
                 <div
                   key={i}
                   className="flex-1 rounded-full bg-[#7C96FF]"

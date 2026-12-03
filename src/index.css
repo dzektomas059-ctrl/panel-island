@@ -44,6 +44,12 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
+button:focus,
+button:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

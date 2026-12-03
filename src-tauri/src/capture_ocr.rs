@@ -7,6 +7,15 @@ pub struct CaptureResult {
     pub width: u32,
     pub height: u32,
     pub file_path: String,
+    pub origin_x: i32,
+    pub origin_y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorPickResult {
+    pub hex: String,
+    pub rgb: String,
 }
 
 #[cfg(windows)]
@@ -22,7 +31,32 @@ fn wait_info(info: &windows::Foundation::IAsyncInfo) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub fn capture_region_gdi(x: i32, y: i32, width: i32, height: i32, out_path: &std::path::Path) -> Result<CaptureResult, String> {
+pub fn get_virtual_screen_bounds() -> (i32, i32, i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw > 0 && vh > 0 {
+            (vx, vy, vw, vh)
+        } else {
+            (0, 0, GetSystemMetrics(SM_CXSCREEN).max(1), GetSystemMetrics(SM_CYSCREEN).max(1))
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn capture_region_gdi(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    out_path: &std::path::Path,
+) -> Result<CaptureResult, String> {
     use base64::Engine;
     use image::{ImageBuffer, Rgba};
     use windows::Win32::Graphics::Gdi::{
@@ -86,6 +120,35 @@ pub fn capture_region_gdi(x: i32, y: i32, width: i32, height: i32, out_path: &st
             width: w as u32,
             height: h as u32,
             file_path: out_path.display().to_string(),
+            origin_x: x,
+            origin_y: y,
+        })
+    }
+}
+
+#[cfg(windows)]
+pub fn capture_fullscreen_gdi(out_path: &std::path::Path) -> Result<CaptureResult, String> {
+    let (x, y, w, h) = get_virtual_screen_bounds();
+    capture_region_gdi(x, y, w, h, out_path)
+}
+
+#[cfg(windows)]
+pub fn pick_pixel_color_gdi(x: i32, y: i32) -> Result<ColorPickResult, String> {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    unsafe {
+        let hdc = GetDC(None);
+        let color_ref = GetPixel(hdc, x, y);
+        ReleaseDC(None, hdc);
+        let raw = color_ref.0;
+        if raw == u32::MAX {
+            return Err("Не удалось прочитать цвет пикселя".into());
+        }
+        let r = (raw & 0xFF) as u8;
+        let g = ((raw >> 8) & 0xFF) as u8;
+        let b = ((raw >> 16) & 0xFF) as u8;
+        Ok(ColorPickResult {
+            hex: format!("#{:02X}{:02X}{:02X}", r, g, b),
+            rgb: format!("rgb({r}, {g}, {b})"),
         })
     }
 }
@@ -140,8 +203,29 @@ pub fn decode_qr_from_png(png_bytes: &[u8]) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn capture_region_gdi(_x: i32, _y: i32, _w: i32, _h: i32, _out_path: &std::path::Path) -> Result<CaptureResult, String> {
+pub fn get_virtual_screen_bounds() -> (i32, i32, i32, i32) {
+    (0, 0, 1920, 1080)
+}
+
+#[cfg(not(windows))]
+pub fn capture_region_gdi(
+    _x: i32,
+    _y: i32,
+    _w: i32,
+    _h: i32,
+    _out_path: &std::path::Path,
+) -> Result<CaptureResult, String> {
     Err("GDI capture available on Windows".into())
+}
+
+#[cfg(not(windows))]
+pub fn capture_fullscreen_gdi(_out_path: &std::path::Path) -> Result<CaptureResult, String> {
+    Err("GDI fullscreen capture available on Windows".into())
+}
+
+#[cfg(not(windows))]
+pub fn pick_pixel_color_gdi(_x: i32, _y: i32) -> Result<ColorPickResult, String> {
+    Err("GDI pixel picker available on Windows".into())
 }
 
 #[cfg(not(windows))]

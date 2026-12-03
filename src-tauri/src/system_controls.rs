@@ -131,7 +131,7 @@ fn check_capability_active(cap: &str) -> bool {
     let wide: Vec<u16> = path.encode_utf16().collect();
     unsafe {
         let mut hkey = Default::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut hkey)
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), Some(0), KEY_READ, &mut hkey)
             != ERROR_SUCCESS
         {
             return false;
@@ -144,10 +144,10 @@ fn check_capability_active(cap: &str) -> bool {
             if RegEnumKeyExW(
                 hkey,
                 idx,
-                PWSTR(name_buf.as_mut_ptr()),
+                Some(PWSTR(name_buf.as_mut_ptr())),
                 &mut name_len,
                 None,
-                PWSTR::null(),
+                None,
                 None,
                 None,
             ) != ERROR_SUCCESS
@@ -156,7 +156,7 @@ fn check_capability_active(cap: &str) -> bool {
             }
             idx += 1;
             let mut subkey = Default::default();
-            if RegOpenKeyExW(hkey, PCWSTR(name_buf.as_ptr()), 0, KEY_READ, &mut subkey)
+            if RegOpenKeyExW(hkey, PCWSTR(name_buf.as_ptr()), Some(0), KEY_READ, &mut subkey)
                 == ERROR_SUCCESS
             {
                 let stop_name: Vec<u16> = "LastUsedTimeStop\0".encode_utf16().collect();
@@ -204,7 +204,7 @@ pub fn set_windows_dark_theme(dark: bool) -> Result<(), String> {
         let open_res = RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
-            0,
+            Some(0),
             KEY_SET_VALUE,
             &mut hkey,
         );
@@ -213,7 +213,7 @@ pub fn set_windows_dark_theme(dark: bool) -> Result<(), String> {
         }
         for name in ["AppsUseLightTheme\0", "SystemUsesLightTheme\0"] {
             let w: Vec<u16> = name.encode_utf16().collect();
-            let _ = RegSetValueExW(hkey, PCWSTR(w.as_ptr()), 0, REG_DWORD, Some(&bytes));
+            let _ = RegSetValueExW(hkey, PCWSTR(w.as_ptr()), None, REG_DWORD, Some(&bytes));
         }
         let _ = RegCloseKey(hkey);
 

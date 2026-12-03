@@ -173,7 +173,16 @@ export interface NoteFolder {
   id: string;
   name: string;
   contentHtml: string;
-  tasks: { id: string; text: string; done: boolean; highlight?: string }[];
+  tasks: {
+    id: string;
+    text: string;
+    done: boolean;
+    highlight?: string;
+    bold?: boolean;
+    italic?: boolean;
+    strike?: boolean;
+    listType?: 'bullet' | 'ordered';
+  }[];
   updatedAt: number;
 }
 

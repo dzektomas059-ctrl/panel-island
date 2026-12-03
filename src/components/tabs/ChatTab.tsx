@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Globe,
@@ -21,6 +21,8 @@ interface ChatTabProps {
   threads: ChatThread[];
   isLightTheme: boolean;
   t: Translations;
+  pendingPrompt?: { id: number; text: string } | null;
+  onConsumePendingPrompt?: () => void;
   onUpdateThreads: (next: ChatThread[]) => void;
   onUpdateSettings: (patch: Partial<IslandSettings>) => void;
   onToggleVoice: () => void;
@@ -39,6 +41,8 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   threads,
   isLightTheme,
   t,
+  pendingPrompt,
+  onConsumePendingPrompt,
   onUpdateThreads,
   onUpdateSettings,
   onToggleVoice,
@@ -50,6 +54,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [streaming, setStreaming] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastConsumedPromptIdRef = useRef<number | null>(null);
 
   const webMode = settings.ai.webMode || 'island';
   const currentThread = threads.find((th) => th.id === activeThreadId) || {
@@ -162,6 +167,24 @@ export const ChatTab: React.FC<ChatTabProps> = ({
       }
     );
   };
+
+  useEffect(() => {
+    if (!pendingPrompt || !pendingPrompt.text.trim()) return;
+    if (lastConsumedPromptIdRef.current === pendingPrompt.id) return;
+    lastConsumedPromptIdRef.current = pendingPrompt.id;
+
+    const userMsg: ChatMessage = {
+      id: `msg-${pendingPrompt.id}`,
+      role: 'user',
+      text: pendingPrompt.text.trim(),
+      createdAt: Date.now(),
+    };
+    onConsumePendingPrompt?.();
+    if (webMode !== 'island') {
+      onUpdateSettings({ ai: { ...settings.ai, webMode: 'island' } });
+    }
+    sendMessage([...currentThread.messages, userMsg]);
+  }, [pendingPrompt]);
 
   return (
     <div className="px-5 pb-4 flex flex-col h-full select-none">

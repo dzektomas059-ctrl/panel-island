@@ -345,6 +345,7 @@ const uploadStorage = multer.diskStorage({
   },
 });
 const upload = multer({ storage: uploadStorage, limits: { fileSize: 100 * 1024 * 1024 } });
+const memUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 
 async function startServer() {
   const app = express();
@@ -470,7 +471,15 @@ async function startServer() {
   });
 
   app.put('/api/settings', (req, res) => {
-    const merged = { ...getKv('settings', DEFAULT_SETTINGS), ...req.body };
+    const current = getKv('settings', DEFAULT_SETTINGS);
+    const patch = req.body || {};
+    const merged = {
+      ...current,
+      ...patch,
+      liveEvents: patch.liveEvents ? { ...current.liveEvents, ...patch.liveEvents } : current.liveEvents,
+      ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,
+      stt: patch.stt ? { ...current.stt, ...patch.stt } : current.stt,
+    };
     setKv('settings', merged);
     res.json(merged);
   });
@@ -703,10 +712,16 @@ async function startServer() {
     if (session) session.connected = true;
     broadcastPhoneEvent({ type: 'phone_connected' });
     const shelf = db.prepare('SELECT id, name, size_bytes as sizeBytes, ext FROM shelf_items ORDER BY created_at DESC').all() as any[];
+    const esc = (str: string) =>
+      String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
     const listHtml = shelf
       .map(
         (s) =>
-          `<a href="/api/shelf/download/${s.id}" download="${s.name}" style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#161922;border:1px solid rgba(200,220,255,0.08);border-radius:14px;color:#F2F5FB;text-decoration:none;margin-bottom:8px;"><span>${s.name}</span><span style="color:#858EA3;font-size:12px;">${(s.sizeBytes / 1024).toFixed(0)} KB · ${s.ext}</span></a>`
+          `<a href="/api/shelf/download/${encodeURIComponent(s.id)}" download="${esc(s.name)}" style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#161922;border:1px solid rgba(200,220,255,0.08);border-radius:14px;color:#F2F5FB;text-decoration:none;margin-bottom:8px;"><span>${esc(s.name)}</span><span style="color:#858EA3;font-size:12px;">${(s.sizeBytes / 1024).toFixed(0)} KB · ${esc(s.ext)}</span></a>`
       )
       .join('');
     res.type('html').send(`<!doctype html>
@@ -903,7 +918,7 @@ async function startServer() {
       const feelsLikeC = Math.round(inst.air_temperature + 0.33 * e - 0.7 * windMs - 4.0);
       const dewPointC = Math.round(inst.air_temperature - (100 - humidityPct) / 5);
 
-      const hourly = series.slice(0, 12).map((pt: any, idx: number) => {
+      const hourly = series.slice(0, 24).map((pt: any, idx: number) => {
         const d = new Date(pt.time);
         const hr = `${String(d.getHours()).padStart(2, '0')}:00`;
         const pNext = pt.data.next_1_hours || pt.data.next_6_hours || {};
@@ -1222,10 +1237,190 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Voice-to-Text (Whisper / Gemini STT)
+  app.post('/api/stt/transcribe', memUpload.single('audio'), async (req, res) => {
+    const settings = getKv('settings', DEFAULT_SETTINGS);
+    const sttKey = getKv<string>('secret_stt_key', '');
+    const savedAiKey = getKv<string>('secret_ai_key', '');
+    const envGeminiKey = process.env.GEMINI_API_KEY || '';
+    const aiKey = savedAiKey || envGeminiKey;
+    const apiKey = settings.stt?.useAiKey ? (aiKey || sttKey) : (sttKey || aiKey);
+
+    if (!apiKey) {
+      res.status(400).json({ ok: false, error: 'NO_STT_KEY' });
+      return;
+    }
+
+    let audioBuf: Buffer | null = req.file?.buffer || null;
+    let mimeType = req.file?.mimetype || String(req.body?.mimeType || 'audio/webm');
+    if (!audioBuf && typeof req.body?.audioBase64 === 'string' && req.body.audioBase64.length > 0) {
+      const cleaned = req.body.audioBase64.replace(/^data:[^;]+;base64,/, '');
+      audioBuf = Buffer.from(cleaned, 'base64');
+    }
+    if (!audioBuf || audioBuf.length === 0) {
+      res.status(400).json({ ok: false, error: 'Empty audio buffer' });
+      return;
+    }
+
+    try {
+      const useGemini =
+        settings.stt?.provider === 'gemini' ||
+        (!sttKey && !savedAiKey && Boolean(envGeminiKey));
+
+      if (useGemini) {
+        const geminiModel = settings.stt?.model?.includes('gemini') ? settings.stt.model : 'gemini-2.5-flash';
+        const langHint =
+          settings.stt?.language && settings.stt.language !== 'auto'
+            ? ` Language: ${settings.stt.language}.`
+            : '';
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: `Transcribe this speech accurately and return ONLY the plain transcript text without quotes or commentary.${langHint}` },
+                    { inline_data: { mime_type: mimeType.split(';')[0] || 'audio/webm', data: audioBuf.toString('base64') } },
+                  ],
+                },
+              ],
+            }),
+          }
+        );
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => '');
+          res.status(502).json({ ok: false, error: `Gemini STT HTTP ${resp.status} ${errText.slice(0, 120)}` });
+          return;
+        }
+        const data = (await resp.json()) as any;
+        const text = String(data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        res.json({ ok: true, text });
+        return;
+      }
+
+      const baseUrl = String(settings.stt?.baseUrl || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
+      const model = settings.stt?.model || 'whisper-large-v3-turbo';
+      const cleanMime = mimeType.split(';')[0] || 'audio/webm';
+      const ext = cleanMime.includes('wav') ? 'wav' : cleanMime.includes('mp4') ? 'm4a' : cleanMime.includes('ogg') ? 'ogg' : 'webm';
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(audioBuf)], { type: cleanMime }), `dictation.${ext}`);
+      form.append('model', model);
+      if (settings.stt?.language && settings.stt.language !== 'auto') {
+        form.append('language', settings.stt.language);
+      }
+
+      const resp = await fetch(`${baseUrl}/audio/transcriptions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        res.status(502).json({ ok: false, error: `STT HTTP ${resp.status} ${errText.slice(0, 140)}` });
+        return;
+      }
+      const data = (await resp.json()) as any;
+      res.json({ ok: true, text: String(data.text || '').trim() });
+    } catch (err: any) {
+      res.status(502).json({ ok: false, error: err?.message || 'Transcription failed' });
+    }
+  });
+
+  // Web OCR via configured Vision AI (never fake text)
+  app.post('/api/ocr', async (req, res) => {
+    const settings = getKv('settings', DEFAULT_SETTINGS);
+    const savedAiKey = getKv<string>('secret_ai_key', '');
+    const envGeminiKey = process.env.GEMINI_API_KEY || '';
+    const apiKey = savedAiKey || envGeminiKey;
+    const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
+
+    if (!imageDataUrl.startsWith('data:image/')) {
+      res.status(400).json({ ok: false, error: 'Invalid image payload' });
+      return;
+    }
+    if (!apiKey && settings.ai.provider !== 'ollama') {
+      res.status(400).json({ ok: false, error: 'NO_OCR_KEY' });
+      return;
+    }
+
+    try {
+      const useGemini = settings.ai.provider === 'gemini' || (!savedAiKey && Boolean(envGeminiKey));
+      if (useGemini) {
+        const [meta, b64] = imageDataUrl.split(',');
+        const mime = meta.match(/data:([^;]+)/)?.[1] || 'image/png';
+        const geminiModel = settings.ai.model.includes('gemini') ? settings.ai.model : 'gemini-2.5-flash';
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: 'Extract all visible text from this screenshot region verbatim. Preserve line breaks. Return only the extracted text, or empty string if there is no readable text.' },
+                    { inline_data: { mime_type: mime, data: b64 } },
+                  ],
+                },
+              ],
+            }),
+          }
+        );
+        if (!resp.ok) {
+          res.status(502).json({ ok: false, error: `Gemini OCR HTTP ${resp.status}` });
+          return;
+        }
+        const data = (await resp.json()) as any;
+        const text = String(data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        res.json({ ok: true, text });
+        return;
+      }
+
+      const baseUrl = settings.ai.baseUrl.replace(/\/$/, '');
+      const resp = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: settings.ai.model,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: 'Extract all visible text from this screenshot verbatim. Return only the extracted text.' },
+                { type: 'image_url', image_url: { url: imageDataUrl } },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!resp.ok) {
+        res.status(502).json({ ok: false, error: `Vision OCR HTTP ${resp.status}` });
+        return;
+      }
+      const data = (await resp.json()) as any;
+      const text = String(data.choices?.[0]?.message?.content || '').trim();
+      res.json({ ok: true, text });
+    } catch (err: any) {
+      res.status(502).json({ ok: false, error: err?.message || 'OCR failed' });
+    }
+  });
+
   // Real GitHub Releases update check
   app.get('/api/updates/check', async (req, res) => {
     const settings = getKv('settings', DEFAULT_SETTINGS);
     const repo = String(req.query.repo || settings.githubRepo || 'exuupery/island').trim();
+    if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repo)) {
+      res.status(400).json({ ok: false, currentVersion: '1.2.14', error: 'Invalid GitHub repository format' });
+      return;
+    }
     try {
       const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
         headers: { 'User-Agent': 'IslandDesktop/1.2.14' },

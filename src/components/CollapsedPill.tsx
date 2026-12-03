@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Copy,
   ExternalLink,
+  Disc3,
 } from 'lucide-react';
 import type {
   ActiveDownloadState,
@@ -62,6 +63,8 @@ interface CollapsedPillProps {
   onStopScreenRecord: () => void;
   onDismissCard: (id: string) => void;
   onCardAction: (card: LiveEventCard, secondary?: boolean) => void;
+  onCardMouseEnter?: () => void;
+  onCardMouseLeave?: () => void;
   onFilesDropped: (files: FileList) => void;
 }
 
@@ -111,6 +114,8 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
   onStopScreenRecord,
   onDismissCard,
   onCardAction,
+  onCardMouseEnter,
+  onCardMouseLeave,
   onFilesDropped,
 }) => {
   const clockStr = formatClock(nowTime, settings.showSeconds);
@@ -126,6 +131,8 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
       <div
         data-testid="live-event-card"
         onClick={(e) => e.stopPropagation()}
+        onMouseEnter={onCardMouseEnter}
+        onMouseLeave={onCardMouseLeave}
         className={`${basePillCls} px-4 py-2.5 w-full h-full flex items-center justify-between gap-3.5 select-none`}
       >
         <div className="flex items-center gap-3 min-w-0">
@@ -289,11 +296,17 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
       {/* 3. Music Pill */}
       {pillState === 'music' && media && (
         <>
-          <img
-            src={media.coverUrl}
-            alt={media.title}
-            className="w-6 h-6 rounded-[7px] object-cover shrink-0"
-          />
+          {media.coverUrl ? (
+            <img
+              src={media.coverUrl}
+              alt={media.title || 'Track'}
+              className="w-6 h-6 rounded-[7px] object-cover shrink-0"
+            />
+          ) : (
+            <div className="w-6 h-6 rounded-[7px] bg-white/10 flex items-center justify-center shrink-0">
+              <Disc3 className="w-3.5 h-3.5 text-[#858EA3]" />
+            </div>
+          )}
           {settings.musicPillStyle === 'wide' ? (
             <span className="text-[12.5px] font-medium max-w-[140px] truncate">{media.title}</span>
           ) : (
