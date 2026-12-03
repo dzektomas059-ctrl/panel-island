@@ -5,7 +5,9 @@ use windows::core::PCWSTR;
 #[cfg(windows)]
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 #[cfg(windows)]
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -17,8 +19,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WDA_NONE,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GWL_EXSTYLE, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 #[cfg(windows)]
@@ -26,8 +28,11 @@ static PREV_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
 static INPUT_FOCUS_ALLOWED: AtomicBool = AtomicBool::new(false);
 
+/// Applies topmost / toolwindow / non-activating overlay styles on startup.
+/// Always initializes display affinity with WDA_NONE (0) so the pill is never
+/// replaced by a solid black capture box on Windows screenshots.
 #[cfg(windows)]
-pub fn apply_overlay_window_styles(hwnd_raw: isize, show_in_captures: bool) {
+pub fn apply_overlay_window_styles(hwnd_raw: isize) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -35,7 +40,9 @@ pub fn apply_overlay_window_styles(hwnd_raw: isize, show_in_captures: bool) {
             | (WS_EX_TOPMOST.0 as isize)
             | (WS_EX_TOOLWINDOW.0 as isize)
             | (WS_EX_NOACTIVATE.0 as isize);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+        if next_style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+        }
         SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -46,15 +53,11 @@ pub fn apply_overlay_window_styles(hwnd_raw: isize, show_in_captures: bool) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
         .ok();
-        let affinity = if show_in_captures {
-            WDA_NONE
-        } else {
-            windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0x00000011)
-        };
-        SetWindowDisplayAffinity(hwnd, affinity).ok();
+        SetWindowDisplayAffinity(hwnd, WDA_NONE).ok();
     }
 }
 
+/// Only called when the user explicitly toggles capture visibility in Settings.
 #[cfg(windows)]
 pub fn set_capture_visibility(hwnd_raw: isize, show_in_captures: bool) {
     unsafe {
@@ -62,39 +65,9 @@ pub fn set_capture_visibility(hwnd_raw: isize, show_in_captures: bool) {
         let affinity = if show_in_captures {
             WDA_NONE
         } else {
-            windows::Win32::UI::WindowsAndMessaging::WINDOW_DISPLAY_AFFINITY(0x00000011)
+            WINDOW_DISPLAY_AFFINITY(0x00000011)
         };
         SetWindowDisplayAffinity(hwnd, affinity).ok();
-    }
-}
-
-#[cfg(windows)]
-pub fn position_top_center(hwnd_raw: isize, width_logical: i32, offset_y_logical: i32) {
-    unsafe {
-        let hwnd = HWND(hwnd_raw as *mut _);
-        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
-        let scale = dpi / 96.0;
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-            let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
-            let phys_w = (width_logical as f64 * scale).round() as i32;
-            let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
-            let y = mi.rcMonitor.top + (offset_y_logical as f64 * scale).round() as i32;
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-            .ok();
-        }
     }
 }
 
@@ -115,6 +88,17 @@ pub fn resize_and_center_top(hwnd_raw: isize, width_logical: i32, height_logical
             let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
             let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
             let y = mi.rcMonitor.top;
+
+            let mut cur_rect = RECT::default();
+            if GetWindowRect(hwnd, &mut cur_rect).is_ok()
+                && cur_rect.left == x
+                && cur_rect.top == y
+                && (cur_rect.right - cur_rect.left) == phys_w
+                && (cur_rect.bottom - cur_rect.top) == phys_h
+            {
+                return;
+            }
+
             SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
@@ -130,7 +114,12 @@ pub fn resize_and_center_top(hwnd_raw: isize, width_logical: i32, height_logical
 }
 
 #[cfg(windows)]
-pub fn set_selection_fullscreen(hwnd_raw: isize, active: bool, normal_w_logical: i32, normal_h_logical: i32) {
+pub fn set_selection_fullscreen(
+    hwnd_raw: isize,
+    active: bool,
+    normal_w_logical: i32,
+    normal_h_logical: i32,
+) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
         let dpi = GetDpiForWindow(hwnd).max(96) as f64;
@@ -151,7 +140,7 @@ pub fn set_selection_fullscreen(hwnd_raw: isize, active: bool, normal_w_logical:
                     mi.rcMonitor.top,
                     w,
                     h,
-                    windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0),
+                    SET_WINDOW_POS_FLAGS(0),
                 )
                 .ok();
                 set_interactive_focus(hwnd_raw, true);
@@ -207,12 +196,18 @@ pub fn set_interactive_focus(hwnd_raw: isize, allow_input: bool) {
                 PREV_FOREGROUND_HWND.store(fg.0 as isize, Ordering::SeqCst);
             }
             let cleared = ex_style & !(WS_EX_NOACTIVATE.0 as isize);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cleared);
-            SetForegroundWindow(hwnd).ok();
+            if cleared != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cleared);
+            }
+            if fg.0 != hwnd.0 {
+                SetForegroundWindow(hwnd).ok();
+            }
             INPUT_FOCUS_ALLOWED.store(true, Ordering::SeqCst);
         } else {
             let restored = ex_style | (WS_EX_NOACTIVATE.0 as isize);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored);
+            if restored != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored);
+            }
             if INPUT_FOCUS_ALLOWED.swap(false, Ordering::SeqCst) {
                 let prev = PREV_FOREGROUND_HWND.load(Ordering::SeqCst);
                 if prev != 0 {
@@ -338,24 +333,38 @@ pub fn get_windows_autostart() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn apply_overlay_window_styles(_hwnd_raw: isize, _show_in_captures: bool) {}
+pub fn apply_overlay_window_styles(_hwnd_raw: isize) {}
 #[cfg(not(windows))]
 pub fn set_capture_visibility(_hwnd_raw: isize, _show_in_captures: bool) {}
 #[cfg(not(windows))]
-pub fn position_top_center(_hwnd_raw: isize, _width_logical: i32, _offset_y_logical: i32) {}
-#[cfg(not(windows))]
 pub fn resize_and_center_top(_hwnd_raw: isize, _width_logical: i32, _height_logical: i32) {}
 #[cfg(not(windows))]
-pub fn set_selection_fullscreen(_hwnd_raw: isize, _active: bool, _normal_w_logical: i32, _normal_h_logical: i32) {}
+pub fn set_selection_fullscreen(
+    _hwnd_raw: isize,
+    _active: bool,
+    _normal_w_logical: i32,
+    _normal_h_logical: i32,
+) {
+}
 #[cfg(not(windows))]
-pub fn get_cursor_and_window_pos(_hwnd_raw: isize) -> Option<(i32, i32, i32, i32, i32, f64)> { None }
+pub fn get_cursor_and_window_pos(_hwnd_raw: isize) -> Option<(i32, i32, i32, i32, i32, f64)> {
+    None
+}
 #[cfg(not(windows))]
 pub fn set_interactive_focus(_hwnd_raw: isize, _allow_input: bool) {}
 #[cfg(not(windows))]
-pub fn is_foreground_fullscreen(_self_hwnd_raw: isize) -> bool { false }
+pub fn is_foreground_fullscreen(_self_hwnd_raw: isize) -> bool {
+    false
+}
 #[cfg(not(windows))]
-pub fn is_cursor_at_top_edge(_threshold_px: i32) -> bool { false }
+pub fn is_cursor_at_top_edge(_threshold_px: i32) -> bool {
+    false
+}
 #[cfg(not(windows))]
-pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> { Ok(()) }
+pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
 #[cfg(not(windows))]
-pub fn get_windows_autostart() -> bool { false }
+pub fn get_windows_autostart() -> bool {
+    false
+}

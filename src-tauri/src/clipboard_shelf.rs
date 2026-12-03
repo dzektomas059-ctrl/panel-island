@@ -1,3 +1,4 @@
+use crate::media_audio::{get_master_volume_pct, ExternalMediaHub, ExternalMediaInput};
 use crate::storage::{AppStorage, ClipboardRecord, ShelfRecord};
 use axum::{
     body::Body,
@@ -29,6 +30,7 @@ pub struct PhoneShareState {
     pub port: Arc<Mutex<u16>>,
     pub storage: Arc<AppStorage>,
     pub app: AppHandle,
+    pub external_media: Arc<ExternalMediaHub>,
 }
 
 pub fn get_local_lan_ip() -> String {
@@ -100,7 +102,10 @@ fn sanitize_filename(raw: &str) -> String {
     let cleaned: String = base
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') || ('\u{0400}'..='\u{04FF}').contains(&c) {
+            if c.is_ascii_alphanumeric()
+                || matches!(c, '.' | '_' | '-' | ' ')
+                || ('\u{0400}'..='\u{04FF}').contains(&c)
+            {
                 c
             } else {
                 '_'
@@ -136,8 +141,14 @@ pub fn guess_mime_from_ext(ext: &str) -> &'static str {
 pub async fn start_phone_share_server(
     storage: Arc<AppStorage>,
     app: AppHandle,
+    external_media: Arc<ExternalMediaHub>,
 ) -> Result<PhoneShareState, String> {
-    let token = uuid::Uuid::new_v4().to_string().replace('-', "").chars().take(12).collect::<String>();
+    let token = uuid::Uuid::new_v4()
+        .to_string()
+        .replace('-', "")
+        .chars()
+        .take(12)
+        .collect::<String>();
     let port_arc = Arc::new(Mutex::new(0u16));
     let state = PhoneShareState {
         token: Arc::new(Mutex::new(token)),
@@ -145,6 +156,7 @@ pub async fn start_phone_share_server(
         port: port_arc.clone(),
         storage,
         app,
+        external_media,
     };
 
     let router = Router::new()
@@ -152,11 +164,16 @@ pub async fn start_phone_share_server(
         .route("/api/phone/text/{token}", post(handle_phone_text))
         .route("/api/phone/upload/{token}", post(handle_mobile_upload))
         .route("/api/shelf/download/{id}", get(handle_shelf_download))
+        .route("/api/media/external", post(handle_external_media_post))
+        .route("/api/media/external/command", get(handle_external_media_commands))
         .with_state(state.clone());
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
-        .await
-        .map_err(|e| e.to_string())?;
+    let listener = match tokio::net::TcpListener::bind("0.0.0.0:47921").await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind("0.0.0.0:0")
+            .await
+            .map_err(|e| e.to_string())?,
+    };
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     if let Ok(mut p) = port_arc.lock() {
         *p = port;
@@ -167,6 +184,24 @@ pub async fn start_phone_share_server(
     });
 
     Ok(state)
+}
+
+async fn handle_external_media_post(
+    State(state): State<PhoneShareState>,
+    Json(body): Json<ExternalMediaInput>,
+) -> impl IntoResponse {
+    let vol = tokio::task::spawn_blocking(|| get_master_volume_pct().unwrap_or(62))
+        .await
+        .unwrap_or(62);
+    let info = state.external_media.update_from_http(body, vol);
+    let commands = state.external_media.drain_commands();
+    let _ = state.app.emit("island://external-media-updated", &info);
+    (StatusCode::OK, Json(json!({ "ok": true, "media": info, "commands": commands })))
+}
+
+async fn handle_external_media_commands(State(state): State<PhoneShareState>) -> impl IntoResponse {
+    let commands = state.external_media.drain_commands();
+    (StatusCode::OK, Json(json!({ "ok": true, "commands": commands })))
 }
 
 #[derive(Deserialize)]
@@ -181,11 +216,17 @@ async fn handle_phone_text(
 ) -> impl IntoResponse {
     let active = state.token.lock().map(|g| g.clone()).unwrap_or_default();
     if token != active {
-        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Invalid session token" })));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Invalid session token" })),
+        );
     }
     let text = body.text.trim().to_string();
     if text.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Empty text" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Empty text" })),
+        );
     }
     if let Ok(mut c) = state.connected.lock() {
         *c = true;
@@ -202,7 +243,9 @@ async fn handle_phone_text(
         pinned: false,
         created_at: chrono::Utc::now().timestamp_millis(),
     };
-    let _ = state.storage.insert_clipboard(&record);
+    let st = state.storage.clone();
+    let rec_c = record.clone();
+    let _ = tokio::task::spawn_blocking(move || st.insert_clipboard(&rec_c)).await;
     let _ = state.app.emit("island://phone-clipboard", &record);
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
@@ -236,7 +279,8 @@ async fn handle_mobile_upload(
                         .and_then(|s| s.to_str())
                         .unwrap_or("FILE")
                         .to_uppercase();
-                    let mime = content_type.unwrap_or_else(|| guess_mime_from_ext(&ext).to_string());
+                    let mime =
+                        content_type.unwrap_or_else(|| guess_mime_from_ext(&ext).to_string());
                     let id = format!("shelf-{}", &uuid::Uuid::new_v4().to_string()[..8]);
                     let rec = ShelfRecord {
                         id,
@@ -248,7 +292,11 @@ async fn handle_mobile_upload(
                         stored_path: target.display().to_string(),
                         created_at: now,
                     };
-                    if state.storage.insert_shelf_item(&rec).is_ok() {
+                    let st = state.storage.clone();
+                    let rec_c = rec.clone();
+                    if let Ok(Ok(())) =
+                        tokio::task::spawn_blocking(move || st.insert_shelf_item(&rec_c)).await
+                    {
                         created_json.push(shelf_record_to_json(&rec, port));
                     }
                 }
@@ -270,7 +318,13 @@ async fn handle_shelf_download(
     Path(id): Path<String>,
     State(state): State<PhoneShareState>,
 ) -> Response {
-    let Some(rec) = state.storage.get_shelf_item(&id) else {
+    let st = state.storage.clone();
+    let id_c = id.clone();
+    let rec_opt = tokio::task::spawn_blocking(move || st.get_shelf_item(&id_c))
+        .await
+        .ok()
+        .flatten();
+    let Some(rec) = rec_opt else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };
     match tokio::fs::read(&rec.stored_path).await {
@@ -301,9 +355,14 @@ async fn serve_mobile_page(
     if let Ok(mut c) = state.connected.lock() {
         *c = true;
     }
-    let _ = state.app.emit("island://phone-connected", json!({ "connected": true }));
+    let _ = state
+        .app
+        .emit("island://phone-connected", json!({ "connected": true }));
 
-    let shelf = state.storage.list_shelf_items();
+    let st = state.storage.clone();
+    let shelf = tokio::task::spawn_blocking(move || st.list_shelf_items())
+        .await
+        .unwrap_or_default();
     let list_html: String = shelf
         .iter()
         .map(|s| {
@@ -387,7 +446,8 @@ pub fn get_foreground_exe_name() -> String {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -481,7 +541,8 @@ pub fn paste_text_via_sendinput(text: &str) -> Result<(), String> {
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VIRTUAL_KEY, VK_CONTROL, VK_V,
     };
 
     unsafe {
@@ -500,14 +561,13 @@ pub fn paste_text_via_sendinput(text: &str) -> Result<(), String> {
             let _ = CloseClipboard();
         }
 
-        // Send Ctrl+V without stealing foreground focus
         let make_key = |vk: u16, flags: u32| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
+                    wVk: VIRTUAL_KEY(vk),
                     wScan: 0,
-                    dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(flags),
+                    dwFlags: KEYBD_EVENT_FLAGS(flags),
                     time: 0,
                     dwExtraInfo: 0,
                 },

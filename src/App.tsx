@@ -149,6 +149,7 @@ export default function App() {
 
   const [textDraft, setTextDraft] = useState('');
   const [media, setMedia] = useState<MediaTrackState>(isTauri ? DEFAULT_MEDIA : WEB_DEMO_MEDIA);
+  const [mediaSessions, setMediaSessions] = useState<MediaTrackState[]>([]);
   const [metrics, setMetrics] = useState<SystemMetrics>(DEFAULT_METRICS);
   const [timer, setTimer] = useState<TimerState>({
     label: 'Таймер',
@@ -335,30 +336,50 @@ export default function App() {
     }
   }, [activeCity?.id, isSettingsWindow]);
 
-  // Poll real Windows SMTC media session when running in Tauri desktop shell
+  // Poll real Windows SMTC media session + Sutemi Music fallback every 850ms in Tauri
+  const refreshSmtcNow = useCallback(() => {
+    if (!isTauri || isSettingsWindow) return;
+    Promise.all([bridge.getSmtcMedia(), bridge.getSmtcSessions()])
+      .then(([activeTrack, sessions]) => {
+        setMediaSessions(Array.isArray(sessions) ? sessions : []);
+        if (activeTrack && activeTrack.title) {
+          setMedia(activeTrack);
+        } else {
+          setMedia(DEFAULT_MEDIA);
+        }
+      })
+      .catch(() => {});
+  }, [isSettingsWindow, isTauri]);
+
+  const switchMediaSession = useCallback(() => {
+    if (!isTauri) return;
+    if (mediaSessions.length <= 1) {
+      refreshSmtcNow();
+      return;
+    }
+    const curIdx = mediaSessions.findIndex((s) => s.id === media.id);
+    const next = mediaSessions[(curIdx + 1) % mediaSessions.length];
+    if (!next) return;
+    bridge
+      .switchSmtcSession(next.id)
+      .then((switched) => {
+        if (switched && switched.title) {
+          setMedia(switched);
+        } else {
+          refreshSmtcNow();
+        }
+      })
+      .catch(() => refreshSmtcNow());
+  }, [isTauri, media.id, mediaSessions, refreshSmtcNow]);
+
   useEffect(() => {
     if (!isTauri || isSettingsWindow) return;
-    let active = true;
-    const pollSmtc = () => {
-      bridge
-        .getSmtcMedia()
-        .then((res) => {
-          if (!active) return;
-          if (res && res.title) {
-            setMedia(res);
-          } else {
-            setMedia(DEFAULT_MEDIA);
-          }
-        })
-        .catch(() => {});
-    };
-    pollSmtc();
-    const id = window.setInterval(pollSmtc, 1200);
+    refreshSmtcNow();
+    const id = window.setInterval(refreshSmtcNow, 850);
     return () => {
-      active = false;
       window.clearInterval(id);
     };
-  }, [isTauri, isSettingsWindow]);
+  }, [isSettingsWindow, isTauri, refreshSmtcNow]);
 
   // Smart metrics polling: ONLY when Controls tab is open OR system_load / privacy pill needs updates
   useEffect(() => {
@@ -1062,6 +1083,11 @@ export default function App() {
               dispatchActionById(payload.id);
             }
           }),
+          reg<MediaTrackState>('island://external-media-updated', (extMedia) => {
+            if (!isSettingsWindow && extMedia?.title) {
+              setMedia(extMedia);
+            }
+          }),
         ]);
       })
       .catch(() => {});
@@ -1394,11 +1420,14 @@ export default function App() {
                 <HomeTab
                   settings={settings}
                   media={media}
+                  mediaSessions={mediaSessions}
                   audio={audio}
                   shortcuts={shortcuts}
                   isLightTheme={isLightTheme}
                   t={t}
                   onMediaUpdate={setMedia}
+                  onSwitchMediaSession={switchMediaSession}
+                  onRefreshMedia={refreshSmtcNow}
                   onAudioChange={updateAudio}
                   onOpenOverlay={setOverlayMode}
                   onFullscreenShot={handleFullscreenShot}

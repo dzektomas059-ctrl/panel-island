@@ -43,11 +43,14 @@ import { bridge, isTauriRuntime } from '../../lib/bridge';
 interface HomeTabProps {
   settings: IslandSettings;
   media: MediaTrackState;
+  mediaSessions?: MediaTrackState[];
   audio: AudioState;
   shortcuts: LauncherShortcut[];
   isLightTheme: boolean;
   t: Translations;
   onMediaUpdate: (next: MediaTrackState) => void;
+  onSwitchMediaSession?: () => void;
+  onRefreshMedia?: () => void;
   onAudioChange: (patch: Partial<AudioState>) => void;
   onOpenOverlay: (mode: SelectionOverlayMode) => void;
   onFullscreenShot: () => void;
@@ -124,11 +127,14 @@ function formatTime(sec: number): string {
 export const HomeTab: React.FC<HomeTabProps> = ({
   settings,
   media,
+  mediaSessions = [],
   audio,
   shortcuts,
   isLightTheme,
   t,
   onMediaUpdate,
+  onSwitchMediaSession,
+  onRefreshMedia,
   onAudioChange,
   onOpenOverlay,
   onFullscreenShot,
@@ -176,13 +182,21 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   }, [media.isPlaying, media.durationSec]);
 
   const togglePlayback = () => {
-    bridge.mediaCommand('play_pause').catch(() => {});
+    bridge
+      .mediaCommand('play_pause')
+      .then(() => onRefreshMedia?.())
+      .catch(() => {});
     onMediaUpdate({ ...media, isPlaying: !media.isPlaying });
   };
 
   const cycleTrack = (dir: 1 | -1) => {
     if (isTauriRuntime()) {
-      bridge.mediaCommand(dir > 0 ? 'next' : 'prev').catch(() => {});
+      bridge
+        .mediaCommand(dir > 0 ? 'next' : 'prev')
+        .then(() => {
+          window.setTimeout(() => onRefreshMedia?.(), 160);
+        })
+        .catch(() => {});
       return;
     }
     const idx = WEB_DEMO_TRACKS.findIndex((x) => x.title === media.title);
@@ -236,12 +250,27 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               <div className="relative z-10 flex items-center justify-between mb-1">
                 <button
                   type="button"
-                  onClick={() => cycleTrack(1)}
+                  onClick={() => {
+                    if (isTauriRuntime()) {
+                      if (onSwitchMediaSession) {
+                        onSwitchMediaSession();
+                      } else {
+                        onRefreshMedia?.();
+                      }
+                    } else {
+                      cycleTrack(1);
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/8 text-[#858EA3] hover:text-[#F2F5FB] cursor-pointer"
                   title={t.home.switchPlayer}
                 >
                   <Disc3 className="w-3 h-3" />
-                  {media.sourceApp}
+                  <span>{media.sourceApp}</span>
+                  {mediaSessions.length > 1 && (
+                    <span className="opacity-70">
+                      · {Math.max(1, mediaSessions.findIndex((s) => s.id === media.id) + 1)}/{mediaSessions.length}
+                    </span>
+                  )}
                 </button>
                 {settings.lyricsEnabled && (
                   <button
@@ -293,7 +322,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   aria-label="Track progress"
                   onChange={(e) => {
                     const pos = Number(e.target.value);
-                    bridge.mediaCommand('seek', pos).catch(() => {});
+                    bridge
+                      .mediaCommand('seek', pos)
+                      .then(() => onRefreshMedia?.())
+                      .catch(() => {});
                     onMediaUpdate({ ...media, positionSec: pos });
                   }}
                   className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-current"

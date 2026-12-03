@@ -21,6 +21,119 @@ pub struct SmtcMediaInfo {
     pub volume: u32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSnapshotEnvelope {
+    pub active: Option<SmtcMediaInfo>,
+    pub sessions: Vec<SmtcMediaInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMediaInput {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub cover_url: Option<String>,
+    pub accent_color: Option<String>,
+    pub is_playing: Option<bool>,
+    pub position_sec: Option<f64>,
+    pub duration_sec: Option<f64>,
+    pub source_app: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMediaCommand {
+    pub command: String,
+    pub position_sec: Option<f64>,
+    pub timestamp: i64,
+}
+
+#[derive(Clone, Default)]
+pub struct ExternalMediaHub {
+    pub latest: Arc<Mutex<Option<(i64, SmtcMediaInfo)>>>,
+    pub commands: Arc<Mutex<Vec<ExternalMediaCommand>>>,
+}
+
+impl ExternalMediaHub {
+    pub fn update_from_http(&self, input: ExternalMediaInput, master_vol: u32) -> SmtcMediaInfo {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let source_app = input
+            .source_app
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Sutemi Music".to_string());
+        let info = SmtcMediaInfo {
+            id: format!("external:{}", source_app.to_lowercase()),
+            source_app,
+            title: input.title.trim().to_string(),
+            artist: input.artist.unwrap_or_default().trim().to_string(),
+            album: input.album,
+            cover_url: input.cover_url.unwrap_or_default(),
+            accent_color: input
+                .accent_color
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "#6E87FF".to_string()),
+            is_playing: input.is_playing.unwrap_or(true),
+            position_sec: input.position_sec.unwrap_or(0.0).max(0.0),
+            duration_sec: input.duration_sec.unwrap_or(0.0).max(0.0),
+            volume: master_vol,
+        };
+        if let Ok(mut guard) = self.latest.lock() {
+            *guard = Some((now_ms, info.clone()));
+        }
+        info
+    }
+
+    pub fn get_fresh(&self) -> Option<SmtcMediaInfo> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let guard = self.latest.lock().ok()?;
+        let (ts, info) = guard.as_ref()?;
+        if now_ms - *ts <= 60_000 && !info.title.is_empty() {
+            Some(info.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn push_command(&self, command: &str, position_sec: Option<f64>) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Ok(mut q) = self.commands.lock() {
+            q.push(ExternalMediaCommand {
+                command: command.to_string(),
+                position_sec,
+                timestamp: now_ms,
+            });
+            if q.len() > 32 {
+                let drain_n = q.len() - 32;
+                q.drain(0..drain_n);
+            }
+        }
+        if let Ok(mut g) = self.latest.lock() {
+            if let Some((ts, ref mut info)) = *g {
+                *ts = now_ms;
+                match command {
+                    "play_pause" => info.is_playing = !info.is_playing,
+                    "seek" => {
+                        if let Some(pos) = position_sec {
+                            info.position_sec = pos.max(0.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn drain_commands(&self) -> Vec<ExternalMediaCommand> {
+        if let Ok(mut q) = self.commands.lock() {
+            std::mem::take(&mut *q)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 pub struct VoiceRecorderState {
     pub active: Arc<AtomicBool>,
     pub samples: Arc<Mutex<Vec<i16>>>,
@@ -204,7 +317,10 @@ pub fn start_cpal_capture(state: &VoiceRecorderState, app: AppHandle) -> Result<
     rx.recv().map_err(|_| "Audio thread failed".to_string())?
 }
 
-pub fn stop_cpal_capture_to_wav_base64(state: &VoiceRecorderState, cancel: bool) -> Result<Option<String>, String> {
+pub fn stop_cpal_capture_to_wav_base64(
+    state: &VoiceRecorderState,
+    cancel: bool,
+) -> Result<Option<String>, String> {
     use base64::Engine;
     state.active.store(false, Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -246,12 +362,78 @@ pub fn stop_cpal_capture_to_wav_base64(state: &VoiceRecorderState, cancel: bool)
     Ok(Some(base64::engine::general_purpose::STANDARD.encode(wav)))
 }
 
+static COVER_CACHE: std::sync::LazyLock<Mutex<Option<(String, String, String)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
+
+fn friendly_source_app(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("sutemi") {
+        return "Sutemi Music".into();
+    }
+    if lower.contains("spotify") {
+        return "Spotify".into();
+    }
+    if lower.contains("yandex") {
+        return "Яндекс Музыка".into();
+    }
+    if lower.contains("chrome") {
+        return "Chrome".into();
+    }
+    if lower.contains("msedge") || lower.contains("edge") {
+        return "Edge".into();
+    }
+    if lower.contains("brave") {
+        return "Brave".into();
+    }
+    if lower.contains("firefox") {
+        return "Firefox".into();
+    }
+    if lower.contains("opera") {
+        return "Opera".into();
+    }
+    if lower.contains("telegram") {
+        return "Telegram".into();
+    }
+    if lower.contains("zunemusic") || lower.contains("mediaplayer") {
+        return "Media Player".into();
+    }
+    if lower.contains("aimp") {
+        return "AIMP".into();
+    }
+    if lower.contains("foobar") {
+        return "foobar2000".into();
+    }
+    if lower.contains("vlc") {
+        return "VLC".into();
+    }
+    let clean = raw
+        .split('!')
+        .next()
+        .unwrap_or(raw)
+        .rsplit('\\')
+        .next()
+        .unwrap_or(raw)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE");
+    if clean.is_empty() {
+        "Плеер".into()
+    } else {
+        clean.to_string()
+    }
+}
+
 #[cfg(windows)]
-fn wait_info(info: &windows::Foundation::IAsyncInfo) -> bool {
+fn wait_info_timeout(info: &windows::Foundation::IAsyncInfo, timeout_ms: u64) -> bool {
     use windows::Foundation::AsyncStatus;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         match info.Status() {
-            Ok(AsyncStatus::Started) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Ok(AsyncStatus::Started) => {
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             Ok(AsyncStatus::Completed) => return true,
             _ => return false,
         }
@@ -259,101 +441,11 @@ fn wait_info(info: &windows::Foundation::IAsyncInfo) -> bool {
 }
 
 #[cfg(windows)]
-pub fn query_smtc_media() -> Option<SmtcMediaInfo> {
-    use base64::Engine;
-    use windows::core::Interface;
-    use windows::Foundation::IAsyncInfo;
-    use windows::Media::Control::{
-        GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
-    };
-    use windows::Storage::Streams::DataReader;
-
-    let mgr_op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
-    let mgr_info: IAsyncInfo = mgr_op.cast().ok()?;
-    if !wait_info(&mgr_info) {
-        return None;
-    }
-    let manager = mgr_op.GetResults().ok()?;
-    let session = manager.GetCurrentSession().ok()?;
-
-    let props_op = session.TryGetMediaPropertiesAsync().ok()?;
-    let props_info: IAsyncInfo = props_op.cast().ok()?;
-    if !wait_info(&props_info) {
-        return None;
-    }
-    let props = props_op.GetResults().ok()?;
-    let playback = session.GetPlaybackInfo().ok()?;
-    let timeline = session.GetTimelineProperties().ok()?;
-
-    let title = props.Title().ok()?.to_string();
-    let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();
-    let album = props.AlbumTitle().ok().map(|s| s.to_string());
-    let source_app = session
-        .SourceAppUserModelId()
-        .ok()
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "Media".into());
-
-    let mut cover_url = String::new();
-    let mut accent_color = "#E11D64".to_string();
-
-    if let Ok(thumb_ref) = props.Thumbnail() {
-        if let Ok(op) = thumb_ref.OpenReadAsync() {
-            if let Ok(info) = op.cast::<IAsyncInfo>() {
-                if wait_info(&info) {
-                    if let Ok(stream) = op.GetResults() {
-                        let size = stream.Size().unwrap_or(0) as u32;
-                        if size > 0 && size < 4_000_000 {
-                            if let Ok(input) = stream.GetInputStreamAt(0) {
-                                if let Ok(reader) = DataReader::CreateDataReader(&input) {
-                                    if let Ok(load_op) = reader.LoadAsync(size) {
-                                        if let Ok(load_info) = load_op.cast::<IAsyncInfo>() {
-                                            if wait_info(&load_info) {
-                                                let _ = load_op.GetResults();
-                                                let mut buf = vec![0u8; size as usize];
-                                                if reader.ReadBytes(&mut buf).is_ok() {
-                                                    accent_color = extract_dominant_hex(&buf);
-                                                    let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
-                                                    cover_url = format!("data:image/png;base64,{b64}");
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let is_playing = playback.PlaybackStatus().ok()
-        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-
-    let pos_ticks = timeline.Position().map(|d| d.Duration).unwrap_or(0);
-    let end_ticks = timeline.EndTime().map(|d| d.Duration).unwrap_or(0);
-
-    Some(SmtcMediaInfo {
-        id: source_app.clone(),
-        source_app,
-        title,
-        artist,
-        album,
-        cover_url,
-        accent_color,
-        is_playing,
-        position_sec: (pos_ticks as f64) / 10_000_000.0,
-        duration_sec: (end_ticks as f64) / 10_000_000.0,
-        volume: get_master_volume_pct().unwrap_or(62),
-    })
-}
-
-#[cfg(windows)]
 fn extract_dominant_hex(bytes: &[u8]) -> String {
     if let Ok(img) = image::load_from_memory(bytes) {
-        let thumb = img.resize(16, 16, image::imageops::FilterType::Triangle).to_rgb8();
+        let thumb = img
+            .resize(16, 16, image::imageops::FilterType::Triangle)
+            .to_rgb8();
         let mut best_score = 0.0f32;
         let mut best = (225u8, 29u8, 100u8);
         for p in thumb.pixels() {
@@ -376,62 +468,494 @@ fn extract_dominant_hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(windows)]
-pub fn send_smtc_command(command: &str, position_sec: Option<f64>) -> Result<(), String> {
+fn read_smtc_session_info(
+    session: &windows::Media::Control::GlobalSystemMediaTransportControlsSession,
+    master_vol: u32,
+) -> Option<SmtcMediaInfo> {
+    use base64::Engine;
     use windows::core::Interface;
     use windows::Foundation::IAsyncInfo;
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+    use windows::Storage::Streams::DataReader;
 
-    let mgr_op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .map_err(|e| e.to_string())?;
-    let mgr_info: IAsyncInfo = mgr_op.cast().map_err(|e| e.to_string())?;
-    if !wait_info(&mgr_info) {
-        return Err("SMTC RequestAsync did not complete".into());
+    let props_op = session.TryGetMediaPropertiesAsync().ok()?;
+    let props_info: IAsyncInfo = props_op.cast().ok()?;
+    if !wait_info_timeout(&props_info, 900) {
+        return None;
     }
-    let manager = mgr_op.GetResults().map_err(|e| e.to_string())?;
-    let session = manager.GetCurrentSession().map_err(|e| e.to_string())?;
-    match command {
-        "play_pause" => {
-            let op = session.TryTogglePlayPauseAsync().map_err(|e| e.to_string())?;
-            if let Ok(info) = op.cast::<IAsyncInfo>() {
-                let _ = wait_info(&info);
-                let _ = op.GetResults();
-            }
-        }
-        "next" => {
-            let op = session.TrySkipNextAsync().map_err(|e| e.to_string())?;
-            if let Ok(info) = op.cast::<IAsyncInfo>() {
-                let _ = wait_info(&info);
-                let _ = op.GetResults();
-            }
-        }
-        "prev" => {
-            let op = session.TrySkipPreviousAsync().map_err(|e| e.to_string())?;
-            if let Ok(info) = op.cast::<IAsyncInfo>() {
-                let _ = wait_info(&info);
-                let _ = op.GetResults();
-            }
-        }
-        "seek" => {
-            if let Some(sec) = position_sec {
-                let ticks = (sec * 10_000_000.0) as i64;
-                let op = session
-                    .TryChangePlaybackPositionAsync(ticks)
-                    .map_err(|e| e.to_string())?;
+    let props = props_op.GetResults().ok()?;
+    let playback = session.GetPlaybackInfo().ok()?;
+    let timeline = session.GetTimelineProperties().ok()?;
+
+    let title = props.Title().ok()?.to_string();
+    if title.trim().is_empty() {
+        return None;
+    }
+    let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();
+    let album = props
+        .AlbumTitle()
+        .ok()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
+    let raw_source = session
+        .SourceAppUserModelId()
+        .ok()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Media".into());
+    let source_app = friendly_source_app(&raw_source);
+
+    let cache_key = format!("{raw_source}|{title}|{artist}");
+    let cached = COVER_CACHE.lock().ok().and_then(|g| {
+        g.as_ref()
+            .filter(|(k, _, _)| k == &cache_key)
+            .map(|(_, c, a)| (c.clone(), a.clone()))
+    });
+
+    let (cover_url, accent_color) = if let Some((c, a)) = cached {
+        (c, a)
+    } else {
+        let mut c_url = String::new();
+        let mut acc = "#E11D64".to_string();
+        if let Ok(thumb_ref) = props.Thumbnail() {
+            if let Ok(op) = thumb_ref.OpenReadAsync() {
                 if let Ok(info) = op.cast::<IAsyncInfo>() {
-                    let _ = wait_info(&info);
-                    let _ = op.GetResults();
+                    if wait_info_timeout(&info, 900) {
+                        if let Ok(stream) = op.GetResults() {
+                            let size = stream.Size().unwrap_or(0) as u32;
+                            if size > 0 && size < 4_000_000 {
+                                if let Ok(input) = stream.GetInputStreamAt(0) {
+                                    if let Ok(reader) = DataReader::CreateDataReader(&input) {
+                                        if let Ok(load_op) = reader.LoadAsync(size) {
+                                            if let Ok(load_info) = load_op.cast::<IAsyncInfo>() {
+                                                if wait_info_timeout(&load_info, 900) {
+                                                    let _ = load_op.GetResults();
+                                                    let mut buf = vec![0u8; size as usize];
+                                                    if reader.ReadBytes(&mut buf).is_ok() {
+                                                        acc = extract_dominant_hex(&buf);
+                                                        let b64 = base64::engine::general_purpose::STANDARD
+                                                            .encode(&buf);
+                                                        c_url = format!("data:image/png;base64,{b64}");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        _ => {}
+        if let Ok(mut g) = COVER_CACHE.lock() {
+            *g = Some((cache_key, c_url.clone(), acc.clone()));
+        }
+        (c_url, acc)
+    };
+
+    let is_playing = playback.PlaybackStatus().ok()
+        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+
+    let pos_ticks = timeline.Position().map(|d| d.Duration).unwrap_or(0);
+    let end_ticks = timeline.EndTime().map(|d| d.Duration).unwrap_or(0);
+
+    Some(SmtcMediaInfo {
+        id: raw_source,
+        source_app,
+        title,
+        artist,
+        album,
+        cover_url,
+        accent_color,
+        is_playing,
+        position_sec: (pos_ticks as f64) / 10_000_000.0,
+        duration_sec: (end_ticks as f64) / 10_000_000.0,
+        volume: master_vol,
+    })
+}
+
+#[cfg(windows)]
+pub fn find_sutemi_window_media(master_vol: u32) -> Option<SmtcMediaInfo> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct ScanHit {
+        title: String,
+        exe_name: String,
     }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut title_buf = [0u16; 512];
+        let len = GetWindowTextW(hwnd, &mut title_buf);
+        if len <= 0 {
+            return BOOL(1);
+        }
+        let win_title = String::from_utf16_lossy(&title_buf[..len as usize]);
+        let title_lower = win_title.to_lowercase();
+
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut exe_name = String::new();
+        if pid != 0 {
+            if let Ok(hproc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut path_buf = [0u16; 260];
+                let mut path_len = path_buf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    hproc,
+                    PROCESS_NAME_FORMAT(0),
+                    PWSTR(path_buf.as_mut_ptr()),
+                    &mut path_len,
+                )
+                .is_ok()
+                    && path_len > 0
+                {
+                    let full = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                    exe_name = std::path::Path::new(&full)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                }
+                let _ = CloseHandle(hproc);
+            }
+        }
+
+        let exe_lower = exe_name.to_lowercase();
+        let is_sutemi = exe_lower.contains("sutemi") || title_lower.contains("sutemi music") || title_lower.ends_with("sutemi");
+        // Ignore browsers showing GitHub/web pages about Sutemi unless exe itself is Sutemi
+        let is_browser = exe_lower.contains("chrome")
+            || exe_lower.contains("msedge")
+            || exe_lower.contains("brave")
+            || exe_lower.contains("firefox")
+            || exe_lower.contains("opera");
+        if is_sutemi && (!is_browser || title_lower.contains("sutemi music")) {
+            let hits = &mut *(lparam.0 as *mut Vec<ScanHit>);
+            hits.push(ScanHit {
+                title: win_title,
+                exe_name,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut hits: Vec<ScanHit> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut hits as *mut _ as isize));
+    }
+
+    let hit = hits.into_iter().next()?;
+    let mut cleaned = hit.title.trim().to_string();
+    for suffix in [
+        " - Sutemi Music",
+        " — Sutemi Music",
+        " | Sutemi Music",
+        " - Sutemi",
+        " — Sutemi",
+        " | Sutemi",
+    ] {
+        if let Some(stripped) = cleaned.strip_suffix(suffix) {
+            cleaned = stripped.trim().to_string();
+        }
+    }
+
+    let bare_app = cleaned.eq_ignore_ascii_case("sutemi music")
+        || cleaned.eq_ignore_ascii_case("sutemi")
+        || cleaned.is_empty();
+
+    let (title, artist, is_playing) = if bare_app {
+        ("Sutemi Music".to_string(), "Плеер открыт".to_string(), false)
+    } else if let Some((a, t)) = cleaned.split_once(" — ").or_else(|| cleaned.split_once(" - ")) {
+        (t.trim().to_string(), a.trim().to_string(), true)
+    } else {
+        (cleaned, "Sutemi Music".to_string(), true)
+    };
+
+    Some(SmtcMediaInfo {
+        id: format!("sutemi-win:{}", hit.exe_name),
+        source_app: "Sutemi Music".to_string(),
+        title,
+        artist,
+        album: None,
+        cover_url: String::new(),
+        accent_color: "#6E87FF".to_string(),
+        is_playing,
+        position_sec: 0.0,
+        duration_sec: 0.0,
+        volume: master_vol,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn find_sutemi_window_media(_master_vol: u32) -> Option<SmtcMediaInfo> {
+    None
+}
+
+#[cfg(windows)]
+pub fn query_media_snapshot(
+    preferred_id: Option<&str>,
+    external_hub: &ExternalMediaHub,
+) -> MediaSnapshotEnvelope {
+    use windows::core::Interface;
+    use windows::Foundation::IAsyncInfo;
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    let master_vol = get_master_volume_pct().unwrap_or(62);
+    let mut sessions: Vec<SmtcMediaInfo> = Vec::new();
+    let mut current_id: Option<String> = None;
+
+    if let Ok(mgr_op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
+        if let Ok(mgr_info) = mgr_op.cast::<IAsyncInfo>() {
+            if wait_info_timeout(&mgr_info, 1100) {
+                if let Ok(manager) = mgr_op.GetResults() {
+                    if let Ok(cur) = manager.GetCurrentSession() {
+                        current_id = cur
+                            .SourceAppUserModelId()
+                            .ok()
+                            .map(|s| s.to_string());
+                    }
+                    if let Ok(list) = manager.GetSessions() {
+                        let count = list.Size().unwrap_or(0).min(12);
+                        for idx in 0..count {
+                            if let Ok(sess) = list.GetAt(idx) {
+                                if let Some(info) = read_smtc_session_info(&sess, master_vol) {
+                                    sessions.push(info);
+                                }
+                            }
+                        }
+                    }
+                    if sessions.is_empty() {
+                        if let Ok(cur) = manager.GetCurrentSession() {
+                            if let Some(info) = read_smtc_session_info(&cur, master_vol) {
+                                sessions.push(info);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ext) = external_hub.get_fresh() {
+        if !sessions.iter().any(|s| s.id == ext.id) {
+            sessions.push(ext);
+        }
+    } else if let Some(sutemi) = find_sutemi_window_media(master_vol) {
+        if !sessions
+            .iter()
+            .any(|s| s.source_app.to_lowercase().contains("sutemi"))
+        {
+            sessions.push(sutemi);
+        }
+    }
+
+    let active = if let Some(pref) = preferred_id {
+        sessions.iter().find(|s| s.id == pref).cloned()
+    } else {
+        None
+    }
+    .or_else(|| sessions.iter().find(|s| s.is_playing).cloned())
+    .or_else(|| {
+        current_id
+            .as_ref()
+            .and_then(|cid| sessions.iter().find(|s| &s.id == cid).cloned())
+    })
+    .or_else(|| sessions.first().cloned());
+
+    MediaSnapshotEnvelope { active, sessions }
+}
+
+#[cfg(not(windows))]
+pub fn query_media_snapshot(
+    _preferred_id: Option<&str>,
+    external_hub: &ExternalMediaHub,
+) -> MediaSnapshotEnvelope {
+    if let Some(ext) = external_hub.get_fresh() {
+        return MediaSnapshotEnvelope {
+            active: Some(ext.clone()),
+            sessions: vec![ext],
+        };
+    }
+    MediaSnapshotEnvelope::default()
+}
+
+#[cfg(windows)]
+fn send_media_key_win32(command: &str) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK,
+    };
+
+    let vk = match command {
+        "play_pause" => VK_MEDIA_PLAY_PAUSE.0,
+        "next" => VK_MEDIA_NEXT_TRACK.0,
+        "prev" => VK_MEDIA_PREV_TRACK.0,
+        _ => return,
+    };
+
+    let make = |flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: KEYBD_EVENT_FLAGS(flags),
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [make(0), make(KEYEVENTF_KEYUP.0)];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(windows)]
+pub fn send_smtc_command(
+    command: &str,
+    position_sec: Option<f64>,
+    preferred_id: Option<&str>,
+    external_hub: &ExternalMediaHub,
+) -> Result<(), String> {
+    use windows::core::Interface;
+    use windows::Foundation::IAsyncInfo;
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    // If preferred session is explicitly external/Sutemi, route there first
+    if preferred_id.map(|id| id.starts_with("external:") || id.starts_with("sutemi-win:")).unwrap_or(false) {
+        external_hub.push_command(command, position_sec);
+        if preferred_id.map(|id| id.starts_with("sutemi-win:")).unwrap_or(false) {
+            send_media_key_win32(command);
+        }
+        return Ok(());
+    }
+
+    if let Ok(mgr_op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
+        if let Ok(mgr_info) = mgr_op.cast::<IAsyncInfo>() {
+            if wait_info_timeout(&mgr_info, 1100) {
+                if let Ok(manager) = mgr_op.GetResults() {
+                    let mut target = None;
+                    if let Ok(list) = manager.GetSessions() {
+                        let count = list.Size().unwrap_or(0).min(12);
+                        if let Some(pref) = preferred_id {
+                            for i in 0..count {
+                                if let Ok(s) = list.GetAt(i) {
+                                    if s.SourceAppUserModelId().ok().map(|x| x.to_string()).as_deref() == Some(pref) {
+                                        target = Some(s);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if target.is_none() {
+                            for i in 0..count {
+                                if let Ok(s) = list.GetAt(i) {
+                                    if s.GetPlaybackInfo()
+                                        .ok()
+                                        .and_then(|p| p.PlaybackStatus().ok())
+                                        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                                    {
+                                        target = Some(s);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let session = target.or_else(|| manager.GetCurrentSession().ok());
+                    if let Some(session) = session {
+                        match command {
+                            "play_pause" => {
+                                if let Ok(op) = session.TryTogglePlayPauseAsync() {
+                                    if let Ok(info) = op.cast::<IAsyncInfo>() {
+                                        let _ = wait_info_timeout(&info, 900);
+                                        let _ = op.GetResults();
+                                    }
+                                }
+                            }
+                            "next" => {
+                                if let Ok(op) = session.TrySkipNextAsync() {
+                                    if let Ok(info) = op.cast::<IAsyncInfo>() {
+                                        let _ = wait_info_timeout(&info, 900);
+                                        let _ = op.GetResults();
+                                    }
+                                }
+                            }
+                            "prev" => {
+                                if let Ok(op) = session.TrySkipPreviousAsync() {
+                                    if let Ok(info) = op.cast::<IAsyncInfo>() {
+                                        let _ = wait_info_timeout(&info, 900);
+                                        let _ = op.GetResults();
+                                    }
+                                }
+                            }
+                            "seek" => {
+                                if let Some(sec) = position_sec {
+                                    let ticks = (sec.max(0.0) * 10_000_000.0) as i64;
+                                    if let Ok(op) = session.TryChangePlaybackPositionAsync(ticks) {
+                                        if let Ok(info) = op.cast::<IAsyncInfo>() {
+                                            let _ = wait_info_timeout(&info, 900);
+                                            let _ = op.GetResults();
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: forward to external HTTP player hub + Windows media keys
+    external_hub.push_command(command, position_sec);
+    if external_hub.get_fresh().is_none() {
+        send_media_key_win32(command);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn send_smtc_command(
+    command: &str,
+    position_sec: Option<f64>,
+    _preferred_id: Option<&str>,
+    external_hub: &ExternalMediaHub,
+) -> Result<(), String> {
+    external_hub.push_command(command, position_sec);
     Ok(())
 }
 
 #[cfg(windows)]
 pub fn get_master_volume_pct() -> Result<u32, String> {
-    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
     unsafe {
@@ -441,16 +965,19 @@ pub fn get_master_volume_pct() -> Result<u32, String> {
         let device = enumerator
             .GetDefaultAudioEndpoint(eRender, eMultimedia)
             .map_err(|e| e.to_string())?;
-        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-        let scalar = endpoint.GetMasterVolumeLevelScalar().map_err(|e| e.to_string())?;
+        let endpoint: IAudioEndpointVolume =
+            device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        let scalar = endpoint
+            .GetMasterVolumeLevelScalar()
+            .map_err(|e| e.to_string())?;
         Ok((scalar * 100.0).round() as u32)
     }
 }
 
 #[cfg(windows)]
 pub fn set_master_volume_pct(pct: u32) -> Result<(), String> {
-    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
     unsafe {
@@ -460,7 +987,8 @@ pub fn set_master_volume_pct(pct: u32) -> Result<(), String> {
         let device = enumerator
             .GetDefaultAudioEndpoint(eRender, eMultimedia)
             .map_err(|e| e.to_string())?;
-        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        let endpoint: IAudioEndpointVolume =
+            device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
         let level = (pct.min(100) as f32) / 100.0;
         endpoint
             .SetMasterVolumeLevelScalar(level, std::ptr::null())
@@ -470,10 +998,10 @@ pub fn set_master_volume_pct(pct: u32) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn query_smtc_media() -> Option<SmtcMediaInfo> { None }
+pub fn get_master_volume_pct() -> Result<u32, String> {
+    Ok(62)
+}
 #[cfg(not(windows))]
-pub fn send_smtc_command(_command: &str, _position_sec: Option<f64>) -> Result<(), String> { Ok(()) }
-#[cfg(not(windows))]
-pub fn get_master_volume_pct() -> Result<u32, String> { Ok(62) }
-#[cfg(not(windows))]
-pub fn set_master_volume_pct(_pct: u32) -> Result<(), String> { Ok(()) }
+pub fn set_master_volume_pct(_pct: u32) -> Result<(), String> {
+    Ok(())
+}

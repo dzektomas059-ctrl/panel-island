@@ -139,6 +139,20 @@ export const bridge = {
     return null;
   },
 
+  async getSmtcSessions(): Promise<MediaTrackState[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<MediaTrackState[]>('get_smtc_sessions');
+    }
+    return [];
+  },
+
+  async switchSmtcSession(sessionId: string): Promise<MediaTrackState | null> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<MediaTrackState | null>('switch_smtc_session', { sessionId });
+    }
+    return null;
+  },
+
   async mediaCommand(command: 'play_pause' | 'next' | 'prev' | 'seek', positionSec?: number): Promise<void> {
     if (isTauriRuntime()) {
       await tauriInvoke('send_media_command', { command, positionSec });

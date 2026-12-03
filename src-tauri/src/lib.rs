@@ -9,7 +9,10 @@ mod system_controls;
 mod win32_overlay;
 
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -75,6 +78,28 @@ struct AppState {
     phone_share: Arc<Mutex<Option<clipboard_shelf::PhoneShareState>>>,
     voice: Arc<media_audio::VoiceRecorderState>,
     overlay: Arc<Mutex<OverlayHitState>>,
+    metrics_cache: Arc<tokio::sync::RwLock<system_controls::WindowsSystemMetrics>>,
+    media_cache: Arc<tokio::sync::RwLock<media_audio::MediaSnapshotEnvelope>>,
+    external_media: Arc<media_audio::ExternalMediaHub>,
+    preferred_media_id: Arc<tokio::sync::RwLock<Option<String>>>,
+    resize_gen: Arc<AtomicU64>,
+}
+
+async fn run_blocking_timeout<T, F>(timeout_ms: u64, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    match tokio::time::timeout(
+        std::time::Duration::from_millis(timeout_ms),
+        tokio::task::spawn_blocking(f),
+    )
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(join_err)) => Err(join_err.to_string()),
+        Err(_) => Err("Операция превысила таймаут".to_string()),
+    }
 }
 
 fn default_settings_json(autostart_enabled: bool) -> Value {
@@ -217,6 +242,20 @@ fn load_kv_json(storage: &storage::AppStorage, key: &str, fallback: Value) -> Va
     fallback
 }
 
+/// One-time migration on existing SQLite DBs so `showInCaptures` defaults to `true`
+/// instead of carrying over `false` from older versions.
+fn load_and_migrate_settings(storage: &storage::AppStorage, autostart: bool) -> Value {
+    let mut settings = load_kv_json(storage, "settings", default_settings_json(autostart));
+    if storage.get_kv("migrated_show_captures_v2").as_deref() != Some("1") {
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert("showInCaptures".into(), Value::Bool(true));
+        }
+        let _ = storage.set_kv("settings", &settings.to_string());
+        let _ = storage.set_kv("migrated_show_captures_v2", "1");
+    }
+    settings
+}
+
 fn merge_json(target: &mut Value, patch: &Value) {
     if let (Some(target_map), Some(patch_map)) = (target.as_object_mut(), patch.as_object()) {
         for (k, v) in patch_map {
@@ -267,180 +306,222 @@ fn register_hotkeys_from_settings(app: &AppHandle, settings: &Value) {
 }
 
 #[tauri::command]
-fn bootstrap_app(state: State<AppState>) -> Result<Value, String> {
-    let autostart = win32_overlay::get_windows_autostart();
-    let mut settings = load_kv_json(&state.storage, "settings", default_settings_json(autostart));
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("autoStart".into(), Value::Bool(autostart));
-        if let Some(ai_obj) = obj.get_mut("ai").and_then(|v| v.as_object_mut()) {
-            ai_obj.insert("hasKey".into(), Value::Bool(hotkeys_ai::load_keyring_secret("ai").is_some()));
+async fn bootstrap_app(state: State<'_, AppState>) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    let phone_share = state.phone_share.clone();
+    run_blocking_timeout(2000, move || {
+        let autostart = win32_overlay::get_windows_autostart();
+        let mut settings = load_and_migrate_settings(&storage, autostart);
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert("autoStart".into(), Value::Bool(autostart));
+            if let Some(ai_obj) = obj.get_mut("ai").and_then(|v| v.as_object_mut()) {
+                ai_obj.insert("hasKey".into(), Value::Bool(hotkeys_ai::load_keyring_secret("ai").is_some()));
+            }
+            if let Some(stt_obj) = obj.get_mut("stt").and_then(|v| v.as_object_mut()) {
+                stt_obj.insert("hasKey".into(), Value::Bool(hotkeys_ai::load_keyring_secret("stt").is_some()));
+            }
         }
-        if let Some(stt_obj) = obj.get_mut("stt").and_then(|v| v.as_object_mut()) {
-            stt_obj.insert("hasKey".into(), Value::Bool(hotkeys_ai::load_keyring_secret("stt").is_some()));
-        }
-    }
-    let _ = state.storage.set_kv("settings", &settings.to_string());
+        let _ = storage.set_kv("settings", &settings.to_string());
 
-    let controls = load_kv_json(&state.storage, "system_controls", default_controls_json());
-    let mut audio = load_kv_json(&state.storage, "audio_state", default_audio_json());
-    if let Ok(live_vol) = media_audio::get_master_volume_pct() {
-        if let Some(obj) = audio.as_object_mut() {
-            obj.insert("masterVolume".into(), Value::Number(live_vol.into()));
+        let controls = load_kv_json(&storage, "system_controls", default_controls_json());
+        let mut audio = load_kv_json(&storage, "audio_state", default_audio_json());
+        if let Ok(live_vol) = media_audio::get_master_volume_pct() {
+            if let Some(obj) = audio.as_object_mut() {
+                obj.insert("masterVolume".into(), Value::Number(live_vol.into()));
+            }
         }
-    }
-    let clip_limit = settings
-        .get("clipboardLimit")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(200);
-    let clipboard = state.storage.list_clipboard(clip_limit);
-    let port = get_phone_server_port(&state.phone_share);
-    let shelf: Vec<Value> = state
-        .storage
-        .list_shelf_items()
-        .iter()
-        .map(|r| clipboard_shelf::shelf_record_to_json(r, port))
-        .collect();
-    let notes = load_kv_json(&state.storage, "note_folders_json", json!([]));
-    let reminders = load_kv_json(&state.storage, "reminders_json", json!([]));
-    let shortcuts = load_kv_json(&state.storage, "shortcuts_json", json!([]));
-    let cities = state.storage.list_weather_cities();
-    let chat_threads = state.storage.list_chat_threads();
+        let clip_limit = settings
+            .get("clipboardLimit")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(200);
+        let clipboard = storage.list_clipboard(clip_limit);
+        let port = get_phone_server_port(&phone_share);
+        let shelf: Vec<Value> = storage
+            .list_shelf_items()
+            .iter()
+            .map(|r| clipboard_shelf::shelf_record_to_json(r, port))
+            .collect();
+        let notes = load_kv_json(&storage, "note_folders_json", json!([]));
+        let reminders = load_kv_json(&storage, "reminders_json", json!([]));
+        let shortcuts = load_kv_json(&storage, "shortcuts_json", json!([]));
+        let cities = storage.list_weather_cities();
+        let chat_threads = storage.list_chat_threads();
 
-    Ok(json!({
-        "settings": settings,
-        "controls": controls,
-        "audio": audio,
-        "clipboard": clipboard,
-        "shelf": shelf,
-        "notes": notes,
-        "reminders": reminders,
-        "shortcuts": shortcuts,
-        "cities": cities,
-        "chatThreads": chat_threads
-    }))
+        Ok(json!({
+            "settings": settings,
+            "controls": controls,
+            "audio": audio,
+            "clipboard": clipboard,
+            "shelf": shelf,
+            "notes": notes,
+            "reminders": reminders,
+            "shortcuts": shortcuts,
+            "cities": cities,
+            "chatThreads": chat_threads
+        }))
+    })
+    .await
 }
 
 #[tauri::command]
-fn update_settings(app: AppHandle, state: State<AppState>, patch: Value) -> Result<Value, String> {
-    let autostart = win32_overlay::get_windows_autostart();
-    let mut current = load_kv_json(&state.storage, "settings", default_settings_json(autostart));
-    let prev_autostart = current.get("autoStart").and_then(|v| v.as_bool()).unwrap_or(autostart);
+async fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: Value,
+) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    let overlay = state.overlay.clone();
+    let patch_c = patch.clone();
+    let app_c = app.clone();
 
-    merge_json(&mut current, &patch);
+    let updated = run_blocking_timeout(1800, move || {
+        let autostart = win32_overlay::get_windows_autostart();
+        let mut current = load_and_migrate_settings(&storage, autostart);
+        let prev_autostart = current.get("autoStart").and_then(|v| v.as_bool()).unwrap_or(autostart);
 
-    if let Some(next_autostart) = patch.get("autoStart").and_then(|v| v.as_bool()) {
-        if next_autostart != prev_autostart || win32_overlay::get_windows_autostart() != next_autostart {
-            win32_overlay::set_windows_autostart(next_autostart)?;
-        }
-    }
-    if let Some(show) = patch.get("showInCaptures").and_then(|v| v.as_bool()) {
-        if let Some(win) = app.get_webview_window("main") {
-            if let Ok(hwnd) = win.hwnd() {
-                win32_overlay::set_capture_visibility(hwnd.0 as isize, show);
+        merge_json(&mut current, &patch_c);
+
+        if let Some(next_autostart) = patch_c.get("autoStart").and_then(|v| v.as_bool()) {
+            if next_autostart != prev_autostart || win32_overlay::get_windows_autostart() != next_autostart {
+                win32_overlay::set_windows_autostart(next_autostart)?;
             }
         }
-    }
-    if let Ok(mut ov) = state.overlay.lock() {
-        if let Some(v) = current.get("throughMode").and_then(|x| x.as_bool()) {
-            ov.through_mode = v;
+        if let Ok(mut ov) = overlay.lock() {
+            if let Some(v) = current.get("throughMode").and_then(|x| x.as_bool()) {
+                ov.through_mode = v;
+            }
+            if let Some(v) = current.get("scalePct").and_then(|x| x.as_f64()) {
+                ov.scale_pct = v;
+            }
+            if let Some(v) = current.get("hideInFullscreen").and_then(|x| x.as_bool()) {
+                ov.hide_in_fullscreen = v;
+            }
+            if let Some(v) = current.get("peekOverFullscreen").and_then(|x| x.as_bool()) {
+                ov.peek_over_fullscreen = v;
+            }
         }
-        if let Some(v) = current.get("scalePct").and_then(|x| x.as_f64()) {
-            ov.scale_pct = v;
-        }
-        if let Some(v) = current.get("hideInFullscreen").and_then(|x| x.as_bool()) {
-            ov.hide_in_fullscreen = v;
-        }
-        if let Some(v) = current.get("peekOverFullscreen").and_then(|x| x.as_bool()) {
-            ov.peek_over_fullscreen = v;
-        }
+        storage.set_kv("settings", &current.to_string())?;
+        Ok(current)
+    })
+    .await?;
+
+    if let Some(show) = patch.get("showInCaptures").and_then(|v| v.as_bool()) {
+        let app_main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(win) = app_main.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    win32_overlay::set_capture_visibility(hwnd.0 as isize, show);
+                }
+            }
+        });
     }
     if patch.get("hotkeys").is_some() {
-        register_hotkeys_from_settings(&app, &current);
+        let app_hk = app.clone();
+        let upd_hk = updated.clone();
+        let _ = app.run_on_main_thread(move || {
+            register_hotkeys_from_settings(&app_hk, &upd_hk);
+        });
     }
 
-    state.storage.set_kv("settings", &current.to_string())?;
-    let _ = app.emit("island://settings-updated", &current);
-    Ok(current)
+    let _ = app_c.emit("island://settings-updated", &updated);
+    Ok(updated)
 }
 
 #[tauri::command]
-fn update_system_controls(state: State<AppState>, patch: Value) -> Result<Value, String> {
-    let mut current = load_kv_json(&state.storage, "system_controls", default_controls_json());
-    merge_json(&mut current, &patch);
-    if let Some(dark) = patch.get("windowsDarkTheme").and_then(|v| v.as_bool()) {
-        let _ = system_controls::set_windows_dark_theme(dark);
-    }
-    if let Some(monitors) = patch.get("monitors").and_then(|v| v.as_array()) {
-        for (idx, m) in monitors.iter().enumerate() {
-            if let Some(b) = m.get("brightness").and_then(|v| v.as_u64()) {
-                let _ = system_controls::set_monitor_ddc_brightness(idx, b as u32);
+async fn update_system_controls(state: State<'_, AppState>, patch: Value) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(2000, move || {
+        let mut current = load_kv_json(&storage, "system_controls", default_controls_json());
+        merge_json(&mut current, &patch);
+        if let Some(dark) = patch.get("windowsDarkTheme").and_then(|v| v.as_bool()) {
+            let _ = system_controls::set_windows_dark_theme(dark);
+        }
+        if let Some(monitors) = patch.get("monitors").and_then(|v| v.as_array()) {
+            for (idx, m) in monitors.iter().enumerate() {
+                if let Some(b) = m.get("brightness").and_then(|v| v.as_u64()) {
+                    let _ = system_controls::set_monitor_ddc_brightness(idx, b as u32);
+                }
             }
         }
-    }
-    state.storage.set_kv("system_controls", &current.to_string())?;
-    Ok(current)
+        storage.set_kv("system_controls", &current.to_string())?;
+        Ok(current)
+    })
+    .await
 }
 
 #[tauri::command]
-fn update_audio_state(state: State<AppState>, patch: Value) -> Result<Value, String> {
-    let mut current = load_kv_json(&state.storage, "audio_state", default_audio_json());
-    merge_json(&mut current, &patch);
-    if let Some(muted) = patch.get("muted").and_then(|v| v.as_bool()) {
-        if muted {
-            let _ = media_audio::set_master_volume_pct(0);
-        } else if let Some(vol) = current.get("masterVolume").and_then(|v| v.as_u64()) {
+async fn update_audio_state(state: State<'_, AppState>, patch: Value) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut current = load_kv_json(&storage, "audio_state", default_audio_json());
+        merge_json(&mut current, &patch);
+        if let Some(muted) = patch.get("muted").and_then(|v| v.as_bool()) {
+            if muted {
+                let _ = media_audio::set_master_volume_pct(0);
+            } else if let Some(vol) = current.get("masterVolume").and_then(|v| v.as_u64()) {
+                let _ = media_audio::set_master_volume_pct(vol as u32);
+            }
+        } else if let Some(vol) = patch.get("masterVolume").and_then(|v| v.as_u64()) {
             let _ = media_audio::set_master_volume_pct(vol as u32);
         }
-    } else if let Some(vol) = patch.get("masterVolume").and_then(|v| v.as_u64()) {
-        let _ = media_audio::set_master_volume_pct(vol as u32);
-    }
-    state.storage.set_kv("audio_state", &current.to_string())?;
-    Ok(current)
+        storage.set_kv("audio_state", &current.to_string())?;
+        Ok(current)
+    })
+    .await
 }
 
 #[tauri::command]
-fn add_clipboard_item(state: State<AppState>, item: Value) -> Result<storage::ClipboardRecord, String> {
-    let record = storage::ClipboardRecord {
-        id: item
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("clip-{}", &uuid::Uuid::new_v4().to_string()[..8])),
-        kind: item.get("kind").and_then(|v| v.as_str()).unwrap_or("text").to_string(),
-        content: item.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        preview_text: item
-            .get("previewText")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        image_url: item.get("imageUrl").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        file_path: item.get("filePath").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        color_hex: item.get("colorHex").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        source_app: item
-            .get("sourceApp")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Island")
-            .to_string(),
-        pinned: item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false),
-        created_at: chrono::Utc::now().timestamp_millis(),
-    };
-    state.storage.insert_clipboard(&record)?;
-    Ok(record)
+async fn add_clipboard_item(
+    state: State<'_, AppState>,
+    item: Value,
+) -> Result<storage::ClipboardRecord, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let record = storage::ClipboardRecord {
+            id: item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("clip-{}", &uuid::Uuid::new_v4().to_string()[..8])),
+            kind: item.get("kind").and_then(|v| v.as_str()).unwrap_or("text").to_string(),
+            content: item.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            preview_text: item
+                .get("previewText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            image_url: item.get("imageUrl").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            file_path: item.get("filePath").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            color_hex: item.get("colorHex").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            source_app: item
+                .get("sourceApp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Island")
+                .to_string(),
+            pinned: item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false),
+            created_at: chrono::Utc::now().timestamp_millis(),
+        };
+        storage.insert_clipboard(&record)?;
+        Ok(record)
+    })
+    .await
 }
 
 #[tauri::command]
-fn pin_clipboard_item(state: State<AppState>, id: String, pinned: bool) -> Result<(), String> {
-    state.storage.set_clipboard_pinned(&id, pinned)
+async fn pin_clipboard_item(state: State<'_, AppState>, id: String, pinned: bool) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || storage.set_clipboard_pinned(&id, pinned)).await
 }
 
 #[tauri::command]
-fn delete_clipboard_item(state: State<AppState>, id: String) -> Result<(), String> {
-    state.storage.delete_clipboard(&id)
+async fn delete_clipboard_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || storage.delete_clipboard(&id)).await
 }
 
 #[tauri::command]
-fn read_system_clipboard_text() -> Option<String> {
-    clipboard_shelf::read_clipboard_text_win32()
+async fn read_system_clipboard_text() -> Result<Option<String>, String> {
+    run_blocking_timeout(1200, || Ok(clipboard_shelf::read_clipboard_text_win32())).await
 }
 
 #[derive(serde::Deserialize)]
@@ -452,196 +533,249 @@ struct UploadFileInput {
 }
 
 #[tauri::command]
-fn upload_shelf_files(
+async fn upload_shelf_files(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     files: Vec<UploadFileInput>,
     source: Option<String>,
 ) -> Result<Vec<Value>, String> {
-    use base64::Engine;
-    let src = if source.as_deref() == Some("phone") { "phone" } else { "pc" };
-    let port = get_phone_server_port(&state.phone_share);
-    let shelf_dir = state.storage.data_dir.join("shelf");
-    let mut created = Vec::new();
+    let storage = state.storage.clone();
+    let phone_share = state.phone_share.clone();
+    let created = run_blocking_timeout(2000, move || {
+        use base64::Engine;
+        let src = if source.as_deref() == Some("phone") { "phone" } else { "pc" };
+        let port = get_phone_server_port(&phone_share);
+        let shelf_dir = storage.data_dir.join("shelf");
+        let mut created = Vec::new();
 
-    for f in files {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(f.bytes_base64.trim())
-            .map_err(|e| e.to_string())?;
-        let base_name = std::path::Path::new(&f.name)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file.bin")
-            .to_string();
-        let now = chrono::Utc::now().timestamp_millis();
-        let target = shelf_dir.join(format!("{now}_{base_name}"));
-        std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+        for f in files {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(f.bytes_base64.trim())
+                .map_err(|e| e.to_string())?;
+            let base_name = std::path::Path::new(&f.name)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file.bin")
+                .to_string();
+            let now = chrono::Utc::now().timestamp_millis();
+            let target = shelf_dir.join(format!("{now}_{base_name}"));
+            std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
 
-        let ext = std::path::Path::new(&base_name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("FILE")
-            .to_uppercase();
-        let mime = f
-            .mime_type
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| clipboard_shelf::guess_mime_from_ext(&ext).to_string());
-        let id = format!("shelf-{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let rec = storage::ShelfRecord {
-            id,
-            name: base_name,
-            size_bytes: bytes.len() as i64,
-            mime_type: mime,
-            ext,
-            source: src.to_string(),
-            stored_path: target.display().to_string(),
-            created_at: now,
-        };
-        state.storage.insert_shelf_item(&rec)?;
-        created.push(clipboard_shelf::shelf_record_to_json(&rec, port));
-    }
+            let ext = std::path::Path::new(&base_name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("FILE")
+                .to_uppercase();
+            let mime = f
+                .mime_type
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| clipboard_shelf::guess_mime_from_ext(&ext).to_string());
+            let id = format!("shelf-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+            let rec = storage::ShelfRecord {
+                id,
+                name: base_name,
+                size_bytes: bytes.len() as i64,
+                mime_type: mime,
+                ext,
+                source: src.to_string(),
+                stored_path: target.display().to_string(),
+                created_at: now,
+            };
+            storage.insert_shelf_item(&rec)?;
+            created.push(clipboard_shelf::shelf_record_to_json(&rec, port));
+        }
 
-    if !created.is_empty() {
-        let _ = app.emit("island://shelf-added", json!({ "source": src, "items": created }));
-    }
+        if !created.is_empty() {
+            let _ = app.emit("island://shelf-added", json!({ "source": src, "items": created }));
+        }
+        Ok(created)
+    })
+    .await?;
     Ok(created)
 }
 
 #[tauri::command]
-fn delete_shelf_item(state: State<AppState>, id: String) -> Result<(), String> {
-    state.storage.delete_shelf_item(&id)
+async fn delete_shelf_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || storage.delete_shelf_item(&id)).await
 }
 
 #[tauri::command]
-fn get_phone_share_session(state: State<AppState>) -> Value {
-    let guard = state.phone_share.lock().ok();
-    if let Some(Some(ps)) = guard.as_deref() {
-        let token = ps.token.lock().map(|g| g.clone()).unwrap_or_default();
-        let connected = ps.connected.lock().map(|g| *g).unwrap_or(false);
-        let port = ps.port.lock().map(|g| *g).unwrap_or(0);
+async fn get_phone_share_session(state: State<'_, AppState>) -> Result<Value, String> {
+    let phone_share = state.phone_share.clone();
+    run_blocking_timeout(1500, move || {
+        let guard = phone_share.lock().ok();
+        if let Some(Some(ps)) = guard.as_deref() {
+            let token = ps.token.lock().map(|g| g.clone()).unwrap_or_default();
+            let connected = ps.connected.lock().map(|g| *g).unwrap_or(false);
+            let port = ps.port.lock().map(|g| *g).unwrap_or(0);
+            let ip = clipboard_shelf::get_local_lan_ip();
+            let share_url = if port > 0 {
+                format!("http://{ip}:{port}/phone/{token}")
+            } else {
+                format!("http://{ip}:47921/phone/{token}")
+            };
+            let svg = clipboard_shelf::generate_qr_svg(&share_url);
+            return Ok(json!({
+                "token": token,
+                "shareUrl": share_url,
+                "qrDataUrl": format!("data:image/svg+xml;utf8,{}", svg.replace('#', "%23")),
+                "connected": connected
+            }));
+        }
+        let token = uuid::Uuid::new_v4()
+            .to_string()
+            .replace('-', "")
+            .chars()
+            .take(12)
+            .collect::<String>();
         let ip = clipboard_shelf::get_local_lan_ip();
-        let share_url = if port > 0 {
-            format!("http://{ip}:{port}/phone/{token}")
-        } else {
-            format!("http://{ip}:3000/phone/{token}")
-        };
+        let share_url = format!("http://{ip}:47921/phone/{token}");
         let svg = clipboard_shelf::generate_qr_svg(&share_url);
-        return json!({
+        Ok(json!({
             "token": token,
             "shareUrl": share_url,
             "qrDataUrl": format!("data:image/svg+xml;utf8,{}", svg.replace('#', "%23")),
-            "connected": connected
-        });
-    }
-    let token = uuid::Uuid::new_v4().to_string().replace('-', "").chars().take(12).collect::<String>();
-    let ip = clipboard_shelf::get_local_lan_ip();
-    let share_url = format!("http://{ip}:3000/phone/{token}");
-    let svg = clipboard_shelf::generate_qr_svg(&share_url);
-    json!({
-        "token": token,
-        "shareUrl": share_url,
-        "qrDataUrl": format!("data:image/svg+xml;utf8,{}", svg.replace('#', "%23")),
-        "connected": false
+            "connected": false
+        }))
     })
+    .await
 }
 
 #[tauri::command]
-fn disconnect_phone_share(state: State<AppState>) -> Result<(), String> {
-    if let Ok(guard) = state.phone_share.lock() {
-        if let Some(ref ps) = *guard {
-            if let Ok(mut tok) = ps.token.lock() {
-                *tok = uuid::Uuid::new_v4().to_string().replace('-', "").chars().take(12).collect();
+async fn disconnect_phone_share(state: State<'_, AppState>) -> Result<(), String> {
+    let phone_share = state.phone_share.clone();
+    run_blocking_timeout(1200, move || {
+        if let Ok(guard) = phone_share.lock() {
+            if let Some(ref ps) = *guard {
+                if let Ok(mut tok) = ps.token.lock() {
+                    *tok = uuid::Uuid::new_v4().to_string().replace('-', "").chars().take(12).collect();
+                }
+                if let Ok(mut conn) = ps.connected.lock() {
+                    *conn = false;
+                }
             }
-            if let Ok(mut conn) = ps.connected.lock() {
-                *conn = false;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_note_folder(state: State<'_, AppState>, folder: Value) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "note_folders_json", json!([]));
+        let fid = folder.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(arr) = list.as_array_mut() {
+            if let Some(idx) = arr.iter().position(|x| x.get("id").and_then(|v| v.as_str()) == Some(fid.as_str())) {
+                arr[idx] = folder.clone();
+            } else {
+                arr.push(folder.clone());
             }
         }
-    }
-    Ok(())
+        storage.set_kv("note_folders_json", &list.to_string())?;
+        Ok(folder)
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_note_folder(state: State<AppState>, folder: Value) -> Result<Value, String> {
-    let mut list = load_kv_json(&state.storage, "note_folders_json", json!([]));
-    let fid = folder.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if let Some(arr) = list.as_array_mut() {
-        if let Some(idx) = arr.iter().position(|x| x.get("id").and_then(|v| v.as_str()) == Some(fid.as_str())) {
-            arr[idx] = folder.clone();
-        } else {
-            arr.push(folder.clone());
+async fn delete_note_folder(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "note_folders_json", json!([]));
+        if let Some(arr) = list.as_array_mut() {
+            arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
         }
-    }
-    state.storage.set_kv("note_folders_json", &list.to_string())?;
-    Ok(folder)
+        storage.set_kv("note_folders_json", &list.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn delete_note_folder(state: State<AppState>, id: String) -> Result<(), String> {
-    let mut list = load_kv_json(&state.storage, "note_folders_json", json!([]));
-    if let Some(arr) = list.as_array_mut() {
-        arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
-    }
-    state.storage.set_kv("note_folders_json", &list.to_string())
-}
-
-#[tauri::command]
-fn create_reminder(state: State<AppState>, text: String, due_at: i64, repeat_rule: String) -> Result<Value, String> {
-    let mut list = load_kv_json(&state.storage, "reminders_json", json!([]));
-    let item = json!({
-        "id": format!("rem-{}", &uuid::Uuid::new_v4().to_string()[..8]),
-        "text": text,
-        "dueAt": due_at,
-        "repeatRule": repeat_rule,
-        "completed": false
-    });
-    if let Some(arr) = list.as_array_mut() {
-        arr.push(item.clone());
-    }
-    state.storage.set_kv("reminders_json", &list.to_string())?;
-    Ok(item)
-}
-
-#[tauri::command]
-fn update_reminder(state: State<AppState>, id: String, patch: Value) -> Result<(), String> {
-    let mut list = load_kv_json(&state.storage, "reminders_json", json!([]));
-    if let Some(arr) = list.as_array_mut() {
-        if let Some(target) = arr.iter_mut().find(|x| x.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
-            merge_json(target, &patch);
+async fn create_reminder(
+    state: State<'_, AppState>,
+    text: String,
+    due_at: i64,
+    repeat_rule: String,
+) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "reminders_json", json!([]));
+        let item = json!({
+            "id": format!("rem-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+            "text": text,
+            "dueAt": due_at,
+            "repeatRule": repeat_rule,
+            "completed": false
+        });
+        if let Some(arr) = list.as_array_mut() {
+            arr.push(item.clone());
         }
-    }
-    state.storage.set_kv("reminders_json", &list.to_string())
+        storage.set_kv("reminders_json", &list.to_string())?;
+        Ok(item)
+    })
+    .await
 }
 
 #[tauri::command]
-fn delete_reminder(state: State<AppState>, id: String) -> Result<(), String> {
-    let mut list = load_kv_json(&state.storage, "reminders_json", json!([]));
-    if let Some(arr) = list.as_array_mut() {
-        arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
-    }
-    state.storage.set_kv("reminders_json", &list.to_string())
+async fn update_reminder(state: State<'_, AppState>, id: String, patch: Value) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "reminders_json", json!([]));
+        if let Some(arr) = list.as_array_mut() {
+            if let Some(target) = arr.iter_mut().find(|x| x.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+                merge_json(target, &patch);
+            }
+        }
+        storage.set_kv("reminders_json", &list.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn add_launcher_shortcut(state: State<AppState>, shortcut: Value) -> Result<Value, String> {
-    let mut list = load_kv_json(&state.storage, "shortcuts_json", json!([]));
-    let mut item = shortcut;
-    if let Some(obj) = item.as_object_mut() {
-        obj.insert("id".into(), Value::String(format!("sc-{}", &uuid::Uuid::new_v4().to_string()[..6])));
-    }
-    if let Some(arr) = list.as_array_mut() {
-        arr.push(item.clone());
-    }
-    state.storage.set_kv("shortcuts_json", &list.to_string())?;
-    Ok(item)
+async fn delete_reminder(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "reminders_json", json!([]));
+        if let Some(arr) = list.as_array_mut() {
+            arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+        }
+        storage.set_kv("reminders_json", &list.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn delete_launcher_shortcut(state: State<AppState>, id: String) -> Result<(), String> {
-    let mut list = load_kv_json(&state.storage, "shortcuts_json", json!([]));
-    if let Some(arr) = list.as_array_mut() {
-        arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
-    }
-    state.storage.set_kv("shortcuts_json", &list.to_string())
+async fn add_launcher_shortcut(state: State<'_, AppState>, shortcut: Value) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "shortcuts_json", json!([]));
+        let mut item = shortcut;
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("id".into(), Value::String(format!("sc-{}", &uuid::Uuid::new_v4().to_string()[..6])));
+        }
+        if let Some(arr) = list.as_array_mut() {
+            arr.push(item.clone());
+        }
+        storage.set_kv("shortcuts_json", &list.to_string())?;
+        Ok(item)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_launcher_shortcut(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let mut list = load_kv_json(&storage, "shortcuts_json", json!([]));
+        if let Some(arr) = list.as_array_mut() {
+            arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+        }
+        storage.set_kv("shortcuts_json", &list.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -650,14 +784,22 @@ async fn search_weather_cities(q: String) -> Result<Vec<storage::WeatherCityReco
 }
 
 #[tauri::command]
-fn add_weather_city(state: State<AppState>, city: storage::WeatherCityRecord) -> Result<storage::WeatherCityRecord, String> {
-    state.storage.upsert_weather_city(&city)?;
-    Ok(city)
+async fn add_weather_city(
+    state: State<'_, AppState>,
+    city: storage::WeatherCityRecord,
+) -> Result<storage::WeatherCityRecord, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        storage.upsert_weather_city(&city)?;
+        Ok(city)
+    })
+    .await
 }
 
 #[tauri::command]
-fn remove_weather_city(state: State<AppState>, id: String) -> Result<(), String> {
-    state.storage.delete_weather_city(&id)
+async fn remove_weather_city(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || storage.delete_weather_city(&id)).await
 }
 
 #[tauri::command]
@@ -676,34 +818,40 @@ async fn test_ai_connection(provider: String, base_url: String) -> Value {
 }
 
 #[tauri::command]
-fn stream_ai_chat(
+async fn stream_ai_chat(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     request_id: String,
     thread_id: Option<String>,
     title: Option<String>,
     messages: Vec<Value>,
 ) -> Result<(), String> {
-    let settings = load_kv_json(&state.storage, "settings", default_settings_json(false));
-    let provider = settings["ai"]["provider"].as_str().unwrap_or("groq").to_string();
-    let base_url = settings["ai"]["baseUrl"]
-        .as_str()
-        .unwrap_or("https://api.groq.com/openai/v1")
-        .to_string();
-    let model = settings["ai"]["model"]
-        .as_str()
-        .unwrap_or("llama-3.3-70b-versatile")
-        .to_string();
+    let storage = state.storage.clone();
+    let messages_c = messages.clone();
+    let (provider, base_url, model) = run_blocking_timeout(1500, move || {
+        let settings = load_kv_json(&storage, "settings", default_settings_json(false));
+        let provider = settings["ai"]["provider"].as_str().unwrap_or("groq").to_string();
+        let base_url = settings["ai"]["baseUrl"]
+            .as_str()
+            .unwrap_or("https://api.groq.com/openai/v1")
+            .to_string();
+        let model = settings["ai"]["model"]
+            .as_str()
+            .unwrap_or("llama-3.3-70b-versatile")
+            .to_string();
 
-    if let Some(tid) = thread_id {
-        let now = chrono::Utc::now().timestamp_millis();
-        let _ = state.storage.upsert_chat_thread(
-            &tid,
-            title.as_deref().unwrap_or("Диалог"),
-            &serde_json::to_string(&messages).unwrap_or_else(|_| "[]".into()),
-            now,
-        );
-    }
+        if let Some(tid) = thread_id {
+            let now = chrono::Utc::now().timestamp_millis();
+            let _ = storage.upsert_chat_thread(
+                &tid,
+                title.as_deref().unwrap_or("Диалог"),
+                &serde_json::to_string(&messages_c).unwrap_or_else(|_| "[]".into()),
+                now,
+            );
+        }
+        Ok((provider, base_url, model))
+    })
+    .await?;
 
     tauri::async_runtime::spawn(async move {
         hotkeys_ai::stream_ai_chat(&app, &request_id, &provider, &base_url, &model, messages).await;
@@ -712,16 +860,20 @@ fn stream_ai_chat(
 }
 
 #[tauri::command]
-fn save_chat_thread(state: State<AppState>, thread: Value) -> Result<(), String> {
-    let id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("thread-1");
-    let title = thread.get("title").and_then(|v| v.as_str()).unwrap_or("Новый чат");
-    let msgs = serde_json::to_string(thread.get("messages").unwrap_or(&json!([])))
-        .map_err(|e| e.to_string())?;
-    let updated_at = thread
-        .get("updatedAt")
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-    state.storage.upsert_chat_thread(id, title, &msgs, updated_at)
+async fn save_chat_thread(state: State<'_, AppState>, thread: Value) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        let id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("thread-1");
+        let title = thread.get("title").and_then(|v| v.as_str()).unwrap_or("Новый чат");
+        let msgs = serde_json::to_string(thread.get("messages").unwrap_or(&json!([])))
+            .map_err(|e| e.to_string())?;
+        let updated_at = thread
+            .get("updatedAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        storage.upsert_chat_thread(id, title, &msgs, updated_at)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -730,13 +882,15 @@ async fn check_updates(repo: String) -> Value {
 }
 
 #[tauri::command]
-fn start_voice_capture(app: AppHandle, state: State<AppState>) -> Result<(), String> {
-    media_audio::start_cpal_capture(&state.voice, app)
+async fn start_voice_capture(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let voice = state.voice.clone();
+    run_blocking_timeout(2000, move || media_audio::start_cpal_capture(&voice, app)).await
 }
 
 #[tauri::command]
-fn stop_voice_capture(state: State<AppState>, cancel: bool) -> Result<Option<String>, String> {
-    media_audio::stop_cpal_capture_to_wav_base64(&state.voice, cancel)
+async fn stop_voice_capture(state: State<'_, AppState>, cancel: bool) -> Result<Option<String>, String> {
+    let voice = state.voice.clone();
+    run_blocking_timeout(2000, move || media_audio::stop_cpal_capture_to_wav_base64(&voice, cancel)).await
 }
 
 #[tauri::command]
@@ -749,18 +903,24 @@ async fn transcribe_audio(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(audio_base64.trim())
         .map_err(|e| e.to_string())?;
-    let settings = load_kv_json(&state.storage, "settings", default_settings_json(false));
-    let provider = settings["stt"]["provider"].as_str().unwrap_or("groq").to_string();
-    let base_url = settings["stt"]["baseUrl"]
-        .as_str()
-        .unwrap_or("https://api.groq.com/openai/v1")
-        .to_string();
-    let model = settings["stt"]["model"]
-        .as_str()
-        .unwrap_or("whisper-large-v3-turbo")
-        .to_string();
-    let language = settings["stt"]["language"].as_str().unwrap_or("auto").to_string();
-    let use_ai_key = settings["stt"]["useAiKey"].as_bool().unwrap_or(true);
+    let storage = state.storage.clone();
+    let (provider, base_url, model, language, use_ai_key) = run_blocking_timeout(1500, move || {
+        let settings = load_kv_json(&storage, "settings", default_settings_json(false));
+        Ok((
+            settings["stt"]["provider"].as_str().unwrap_or("groq").to_string(),
+            settings["stt"]["baseUrl"]
+                .as_str()
+                .unwrap_or("https://api.groq.com/openai/v1")
+                .to_string(),
+            settings["stt"]["model"]
+                .as_str()
+                .unwrap_or("whisper-large-v3-turbo")
+                .to_string(),
+            settings["stt"]["language"].as_str().unwrap_or("auto").to_string(),
+            settings["stt"]["useAiKey"].as_bool().unwrap_or(true),
+        ))
+    })
+    .await?;
     let mime = mime_type.unwrap_or_else(|| "audio/wav".to_string());
 
     match hotkeys_ai::transcribe_audio_api(&provider, &base_url, &model, &language, use_ai_key, bytes, &mime).await {
@@ -770,18 +930,18 @@ async fn transcribe_audio(
 }
 
 #[tauri::command]
-fn capture_fullscreen(state: State<AppState>) -> Result<capture_ocr::CaptureResult, String> {
+async fn capture_fullscreen(state: State<'_, AppState>) -> Result<capture_ocr::CaptureResult, String> {
     let out = state
         .storage
         .data_dir
         .join("captures")
         .join(format!("full_{}.png", chrono::Utc::now().timestamp_millis()));
-    capture_ocr::capture_fullscreen_gdi(&out)
+    run_blocking_timeout(2000, move || capture_ocr::capture_fullscreen_gdi(&out)).await
 }
 
 #[tauri::command]
-fn capture_screen_region(
-    state: State<AppState>,
+async fn capture_screen_region(
+    state: State<'_, AppState>,
     x: i32,
     y: i32,
     width: i32,
@@ -792,60 +952,82 @@ fn capture_screen_region(
         .data_dir
         .join("captures")
         .join(format!("region_{}.png", chrono::Utc::now().timestamp_millis()));
-    capture_ocr::capture_region_gdi(x, y, width, height, &out)
+    run_blocking_timeout(2000, move || capture_ocr::capture_region_gdi(x, y, width, height, &out)).await
 }
 
 #[tauri::command]
-fn ocr_screen_region(state: State<AppState>, x: i32, y: i32, width: i32, height: i32) -> Result<String, String> {
+async fn ocr_screen_region(
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<String, String> {
     let out = state
         .storage
         .data_dir
         .join("captures")
         .join(format!("ocr_{}.png", chrono::Utc::now().timestamp_millis()));
-    capture_ocr::capture_region_gdi(x, y, width, height, &out)?;
-    let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&out);
-    capture_ocr::run_windows_ocr(&bytes)
+    run_blocking_timeout(2000, move || {
+        capture_ocr::capture_region_gdi(x, y, width, height, &out)?;
+        let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&out);
+        capture_ocr::run_windows_ocr(&bytes)
+    })
+    .await
 }
 
 #[tauri::command]
-fn scan_qr_screen_region(state: State<AppState>, x: i32, y: i32, width: i32, height: i32) -> Result<String, String> {
+async fn scan_qr_screen_region(
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<String, String> {
     let out = state
         .storage
         .data_dir
         .join("captures")
         .join(format!("qr_{}.png", chrono::Utc::now().timestamp_millis()));
-    capture_ocr::capture_region_gdi(x, y, width, height, &out)?;
-    let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&out);
-    capture_ocr::decode_qr_from_png(&bytes)
+    run_blocking_timeout(2000, move || {
+        capture_ocr::capture_region_gdi(x, y, width, height, &out)?;
+        let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&out);
+        capture_ocr::decode_qr_from_png(&bytes)
+    })
+    .await
 }
 
 #[tauri::command]
-fn pick_screen_color(x: i32, y: i32) -> Result<capture_ocr::ColorPickResult, String> {
-    capture_ocr::pick_pixel_color_gdi(x, y)
+async fn pick_screen_color(x: i32, y: i32) -> Result<capture_ocr::ColorPickResult, String> {
+    run_blocking_timeout(1200, move || capture_ocr::pick_pixel_color_gdi(x, y)).await
 }
 
 #[tauri::command]
-fn set_selection_fullscreen(app: AppHandle, state: State<AppState>, active: bool) {
+async fn set_selection_fullscreen(app: AppHandle, state: State<'_, AppState>, active: bool) -> Result<(), String> {
     let (norm_w, norm_h) = if let Ok(mut ov) = state.overlay.lock() {
         ov.selection_active = active;
         desired_overlay_window_size(&ov)
     } else {
         (300, 96)
     };
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_ignore_cursor_events(false);
-        if let Ok(hwnd) = win.hwnd() {
-            win32_overlay::set_selection_fullscreen(hwnd.0 as isize, active, norm_w, norm_h);
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("main") {
+            let _ = win.set_ignore_cursor_events(false);
+            if let Ok(hwnd) = win.hwnd() {
+                win32_overlay::set_selection_fullscreen(hwnd.0 as isize, active, norm_w, norm_h);
+            }
         }
-    }
+    });
+    Ok(())
 }
 
 #[tauri::command]
-fn sync_island_window_state(
+async fn sync_island_window_state(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     expanded: bool,
     modal_open: bool,
     through_mode: bool,
@@ -853,7 +1035,7 @@ fn sync_island_window_state(
     collapsed_width: f64,
     collapsed_height: f64,
     scale_pct: f64,
-) {
+) -> Result<(), String> {
     let (target_w, target_h, prev_w, prev_h, sel_active, expanding_or_modal) =
         if let Ok(mut ov) = state.overlay.lock() {
             ov.expanded = expanded;
@@ -873,30 +1055,33 @@ fn sync_island_window_state(
             }
             (tw, th, pw, ph, ov.selection_active, growing)
         } else {
-            return;
+            return Ok(());
         };
 
-    if sel_active {
-        return;
+    if sel_active || (target_w == prev_w && target_h == prev_h) {
+        return Ok(());
     }
 
-    if target_w == prev_w && target_h == prev_h {
-        return;
-    }
+    let my_gen = state.resize_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
     if expanding_or_modal {
-        if let Some(win) = app.get_webview_window("main") {
-            if let Ok(hwnd) = win.hwnd() {
-                win32_overlay::resize_and_center_top(hwnd.0 as isize, target_w, target_h);
+        let app_c = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(win) = app_c.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    win32_overlay::resize_and_center_top(hwnd.0 as isize, target_w, target_h);
+                }
             }
-        }
+        });
     } else {
-        // Wait for CSS/SVG collapse spring (~340ms) before physically shrinking window back to pill size;
-        // meanwhile the 25ms hit-test thread already keeps the outer transparent area click-through.
         let app_c = app.clone();
         let ov_arc = state.overlay.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(340));
+        let gen_arc = state.resize_gen.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(340)).await;
+            if gen_arc.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
             let maybe_size = if let Ok(mut ov) = ov_arc.lock() {
                 if !ov.selection_active && !ov.expanded && !ov.modal_open && !ov.has_live_card {
                     let (cw, ch) = desired_overlay_window_size(&ov);
@@ -914,149 +1099,246 @@ fn sync_island_window_state(
                 None
             };
             if let Some((cw, ch)) = maybe_size {
-                if let Some(win) = app_c.get_webview_window("main") {
-                    if let Ok(hwnd) = win.hwnd() {
-                        win32_overlay::resize_and_center_top(hwnd.0 as isize, cw, ch);
+                let app_m = app_c.clone();
+                let _ = app_c.run_on_main_thread(move || {
+                    if let Some(win) = app_m.get_webview_window("main") {
+                        if let Ok(hwnd) = win.hwnd() {
+                            win32_overlay::resize_and_center_top(hwnd.0 as isize, cw, ch);
+                        }
                     }
-                }
+                });
             }
         });
     }
+    Ok(())
 }
 
 #[tauri::command]
-fn get_system_metrics() -> system_controls::WindowsSystemMetrics {
-    system_controls::read_windows_metrics()
+async fn get_system_metrics(state: State<'_, AppState>) -> Result<system_controls::WindowsSystemMetrics, String> {
+    // Sub-millisecond read from background Tokio RwLock snapshot (never blocks UI thread)
+    let snap = state.metrics_cache.read().await.clone();
+    Ok(snap)
 }
 
 #[tauri::command]
-fn get_smtc_media() -> Option<media_audio::SmtcMediaInfo> {
-    media_audio::query_smtc_media()
+async fn get_smtc_media(state: State<'_, AppState>) -> Result<Option<media_audio::SmtcMediaInfo>, String> {
+    let snap = state.media_cache.read().await;
+    Ok(snap.active.clone())
 }
 
 #[tauri::command]
-fn send_media_command(command: String, position_sec: Option<f64>) -> Result<(), String> {
-    media_audio::send_smtc_command(&command, position_sec)
+async fn get_smtc_sessions(state: State<'_, AppState>) -> Result<Vec<media_audio::SmtcMediaInfo>, String> {
+    let snap = state.media_cache.read().await;
+    Ok(snap.sessions.clone())
 }
 
 #[tauri::command]
-fn set_window_focus_mode(app: AppHandle, allow_input: bool) {
-    if let Some(win) = app.get_webview_window("main") {
-        if let Ok(hwnd) = win.hwnd() {
-            win32_overlay::set_interactive_focus(hwnd.0 as isize, allow_input);
-        }
+async fn switch_smtc_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<media_audio::SmtcMediaInfo>, String> {
+    {
+        let mut pref = state.preferred_media_id.write().await;
+        *pref = Some(session_id.clone());
     }
-}
-
-#[tauri::command]
-fn set_capture_visibility(app: AppHandle, show_in_captures: bool) {
-    if let Some(win) = app.get_webview_window("main") {
-        if let Ok(hwnd) = win.hwnd() {
-            win32_overlay::set_capture_visibility(hwnd.0 as isize, show_in_captures);
-        }
+    let ext = state.external_media.clone();
+    let snap = run_blocking_timeout(1500, move || {
+        Ok(media_audio::query_media_snapshot(Some(&session_id), &ext))
+    })
+    .await?;
+    let active = snap.active.clone();
+    {
+        let mut w = state.media_cache.write().await;
+        *w = snap;
     }
+    Ok(active)
 }
 
 #[tauri::command]
-fn get_windows_autostart() -> bool {
-    win32_overlay::get_windows_autostart()
-}
+async fn send_media_command(
+    state: State<'_, AppState>,
+    command: String,
+    position_sec: Option<f64>,
+) -> Result<(), String> {
+    let preferred = state.preferred_media_id.read().await.clone();
+    let ext = state.external_media.clone();
+    let pref_c = preferred.clone();
+    run_blocking_timeout(1500, move || {
+        media_audio::send_smtc_command(&command, position_sec, pref_c.as_deref(), &ext)
+    })
+    .await?;
 
-#[tauri::command]
-fn set_windows_autostart(state: State<AppState>, enabled: bool) -> Result<(), String> {
-    win32_overlay::set_windows_autostart(enabled)?;
-    let mut settings = load_kv_json(&state.storage, "settings", default_settings_json(enabled));
-    if let Some(obj) = settings.as_object_mut() {
-        obj.insert("autoStart".into(), Value::Bool(enabled));
+    // Immediately refresh cached media snapshot after control command
+    let ext2 = state.external_media.clone();
+    if let Ok(snap) = run_blocking_timeout(1200, move || {
+        Ok(media_audio::query_media_snapshot(preferred.as_deref(), &ext2))
+    })
+    .await
+    {
+        let mut w = state.media_cache.write().await;
+        *w = snap;
     }
-    state.storage.set_kv("settings", &settings.to_string())
+    Ok(())
 }
 
 #[tauri::command]
-fn execute_power_action(action: String) -> Result<(), String> {
-    system_controls::execute_power_command(&action)
-}
-
-#[tauri::command]
-fn paste_text_to_active_window(text: String) -> Result<(), String> {
-    clipboard_shelf::paste_text_via_sendinput(&text)
-}
-
-#[tauri::command]
-fn save_secret_key(app: AppHandle, state: State<AppState>, scope: String, api_key: String) -> Result<(), String> {
-    hotkeys_ai::save_keyring_secret(&scope, &api_key)?;
-    let mut current = load_kv_json(&state.storage, "settings", default_settings_json(false));
-    if scope == "ai" {
-        if let Some(ai_obj) = current.get_mut("ai").and_then(|v| v.as_object_mut()) {
-            ai_obj.insert("hasKey".into(), Value::Bool(true));
+async fn set_window_focus_mode(app: AppHandle, allow_input: bool) -> Result<(), String> {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("main") {
+            if let Ok(hwnd) = win.hwnd() {
+                win32_overlay::set_interactive_focus(hwnd.0 as isize, allow_input);
+            }
         }
-    } else if scope == "stt" {
-        if let Some(stt_obj) = current.get_mut("stt").and_then(|v| v.as_object_mut()) {
-            stt_obj.insert("hasKey".into(), Value::Bool(true));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_capture_visibility(app: AppHandle, show_in_captures: bool) -> Result<(), String> {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("main") {
+            if let Ok(hwnd) = win.hwnd() {
+                win32_overlay::set_capture_visibility(hwnd.0 as isize, show_in_captures);
+            }
         }
-    }
-    let _ = state.storage.set_kv("settings", &current.to_string());
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_windows_autostart() -> Result<bool, String> {
+    run_blocking_timeout(1200, || Ok(win32_overlay::get_windows_autostart())).await
+}
+
+#[tauri::command]
+async fn set_windows_autostart(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        win32_overlay::set_windows_autostart(enabled)?;
+        let mut settings = load_and_migrate_settings(&storage, enabled);
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert("autoStart".into(), Value::Bool(enabled));
+        }
+        storage.set_kv("settings", &settings.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn execute_power_action(action: String) -> Result<(), String> {
+    run_blocking_timeout(1500, move || system_controls::execute_power_command(&action)).await
+}
+
+#[tauri::command]
+async fn paste_text_to_active_window(text: String) -> Result<(), String> {
+    run_blocking_timeout(1500, move || clipboard_shelf::paste_text_via_sendinput(&text)).await
+}
+
+#[tauri::command]
+async fn save_secret_key(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scope: String,
+    api_key: String,
+) -> Result<(), String> {
+    let storage = state.storage.clone();
+    let current = run_blocking_timeout(1500, move || {
+        hotkeys_ai::save_keyring_secret(&scope, &api_key)?;
+        let mut current = load_and_migrate_settings(&storage, false);
+        if scope == "ai" {
+            if let Some(ai_obj) = current.get_mut("ai").and_then(|v| v.as_object_mut()) {
+                ai_obj.insert("hasKey".into(), Value::Bool(true));
+            }
+        } else if scope == "stt" {
+            if let Some(stt_obj) = current.get_mut("stt").and_then(|v| v.as_object_mut()) {
+                stt_obj.insert("hasKey".into(), Value::Bool(true));
+            }
+        }
+        let _ = storage.set_kv("settings", &current.to_string());
+        Ok(current)
+    })
+    .await?;
     let _ = app.emit("island://settings-updated", &current);
     Ok(())
 }
 
 #[tauri::command]
-fn delete_secret_key(app: AppHandle, state: State<AppState>, scope: String) -> Result<(), String> {
-    hotkeys_ai::delete_keyring_secret(&scope)?;
-    let mut current = load_kv_json(&state.storage, "settings", default_settings_json(false));
-    if scope == "ai" {
-        if let Some(ai_obj) = current.get_mut("ai").and_then(|v| v.as_object_mut()) {
-            ai_obj.insert("hasKey".into(), Value::Bool(false));
+async fn delete_secret_key(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<(), String> {
+    let storage = state.storage.clone();
+    let current = run_blocking_timeout(1500, move || {
+        hotkeys_ai::delete_keyring_secret(&scope)?;
+        let mut current = load_and_migrate_settings(&storage, false);
+        if scope == "ai" {
+            if let Some(ai_obj) = current.get_mut("ai").and_then(|v| v.as_object_mut()) {
+                ai_obj.insert("hasKey".into(), Value::Bool(false));
+            }
+        } else if scope == "stt" {
+            if let Some(stt_obj) = current.get_mut("stt").and_then(|v| v.as_object_mut()) {
+                stt_obj.insert("hasKey".into(), Value::Bool(false));
+            }
         }
-    } else if scope == "stt" {
-        if let Some(stt_obj) = current.get_mut("stt").and_then(|v| v.as_object_mut()) {
-            stt_obj.insert("hasKey".into(), Value::Bool(false));
-        }
-    }
-    let _ = state.storage.set_kv("settings", &current.to_string());
+        let _ = storage.set_kv("settings", &current.to_string());
+        Ok(current)
+    })
+    .await?;
     let _ = app.emit("island://settings-updated", &current);
     Ok(())
 }
 
 #[tauri::command]
-fn launch_target(target: String) -> Result<(), String> {
-    hotkeys_ai::launch_windows_target(&target)
+async fn launch_target(target: String) -> Result<(), String> {
+    run_blocking_timeout(1500, move || hotkeys_ai::launch_windows_target(&target)).await
 }
 
 #[tauri::command]
-fn open_settings_window(app: AppHandle, section: Option<String>) -> Result<(), String> {
+async fn open_settings_window(app: AppHandle, section: Option<String>) -> Result<(), String> {
     let sec = section.unwrap_or_else(|| "general".to_string());
-    if let Some(win) = app.get_webview_window("settings") {
-        let _ = win.show();
-        let _ = win.set_focus();
-        let _ = app.emit("island://settings-section", json!({ "section": sec }));
-        return Ok(());
-    }
-    let url = format!("index.html?window=settings&section={sec}");
-    WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
-        .title("Island — Настройки")
-        .inner_size(940.0, 660.0)
-        .resizable(true)
-        .decorations(false)
-        .transparent(true)
-        .background_color(tauri::window::Color(0, 0, 0, 0))
-        .center()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("settings") {
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = app_c.emit("island://settings-section", json!({ "section": sec }));
+            return;
+        }
+        let url = format!("index.html?window=settings&section={sec}");
+        let _ = WebviewWindowBuilder::new(&app_c, "settings", WebviewUrl::App(url.into()))
+            .title("Island — Настройки")
+            .inner_size(940.0, 660.0)
+            .resizable(true)
+            .decorations(false)
+            .transparent(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .center()
+            .build();
+    });
     Ok(())
 }
 
 #[tauri::command]
-fn close_settings_window(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("settings") {
-        win.close().map_err(|e| e.to_string())?;
-    }
+async fn close_settings_window(app: AppHandle) -> Result<(), String> {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("settings") {
+            let _ = win.close();
+        }
+    });
     Ok(())
 }
 
 #[tauri::command]
-fn list_clipboard_records(state: State<AppState>, limit: i64) -> Vec<storage::ClipboardRecord> {
-    state.storage.list_clipboard(limit)
+async fn list_clipboard_records(
+    state: State<'_, AppState>,
+    limit: i64,
+) -> Result<Vec<storage::ClipboardRecord>, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || Ok(storage.list_clipboard(limit))).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1065,6 +1347,15 @@ pub fn run() {
     let phone_share = Arc::new(Mutex::new(None));
     let voice = Arc::new(media_audio::VoiceRecorderState::default());
     let overlay = Arc::new(Mutex::new(OverlayHitState::default()));
+    let external_media = Arc::new(media_audio::ExternalMediaHub::default());
+    let metrics_cache = Arc::new(tokio::sync::RwLock::new(
+        system_controls::read_windows_metrics(),
+    ));
+    let media_cache = Arc::new(tokio::sync::RwLock::new(
+        media_audio::MediaSnapshotEnvelope::default(),
+    ));
+    let preferred_media_id = Arc::new(tokio::sync::RwLock::new(None));
+    let resize_gen = Arc::new(AtomicU64::new(0));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -1073,11 +1364,15 @@ pub fn run() {
             phone_share: phone_share.clone(),
             voice,
             overlay: overlay.clone(),
+            metrics_cache: metrics_cache.clone(),
+            media_cache: media_cache.clone(),
+            external_media: external_media.clone(),
+            preferred_media_id: preferred_media_id.clone(),
+            resize_gen,
         })
         .setup(move |app| {
             let autostart = win32_overlay::get_windows_autostart();
-            let initial_settings = load_kv_json(&store, "settings", default_settings_json(autostart));
-            let show_in_captures = initial_settings["showInCaptures"].as_bool().unwrap_or(true);
+            let initial_settings = load_and_migrate_settings(&store, autostart);
             let (init_w, init_h) = if let Ok(mut ov) = overlay.lock() {
                 ov.through_mode = initial_settings["throughMode"].as_bool().unwrap_or(false);
                 ov.scale_pct = initial_settings["scalePct"].as_f64().unwrap_or(100.0);
@@ -1096,102 +1391,137 @@ pub fn run() {
                 let _ = main_win.set_ignore_cursor_events(true);
                 if let Ok(hwnd) = main_win.hwnd() {
                     let raw = hwnd.0 as isize;
-                    win32_overlay::apply_overlay_window_styles(raw, show_in_captures);
+                    // Always start with WDA_NONE (0) so Windows screenshots never turn black
+                    win32_overlay::apply_overlay_window_styles(raw);
                     win32_overlay::resize_and_center_top(raw, init_w, init_h);
                 }
             }
 
             register_hotkeys_from_settings(app.handle(), &initial_settings);
 
-            // Start Phone Share local HTTP server
+            // Start Phone Share + External Media local HTTP server (port 47921 with fallback)
             let ps_holder = phone_share.clone();
             let ps_storage = store.clone();
             let ps_app = app.handle().clone();
+            let ps_ext = external_media.clone();
             tauri::async_runtime::spawn(async move {
-                if let Ok(ps) = clipboard_shelf::start_phone_share_server(ps_storage, ps_app).await {
+                if let Ok(ps) = clipboard_shelf::start_phone_share_server(ps_storage, ps_app, ps_ext).await {
                     if let Ok(mut g) = ps_holder.lock() {
                         *g = Some(ps);
                     }
                 }
             });
 
-            // Background hit-test (25ms) & fullscreen visibility thread (keeps desktop clickable around transparent overlay)
+            // Background 850ms Tokio collector for System Metrics & Windows SMTC / Sutemi Music
+            let bg_metrics = metrics_cache.clone();
+            let bg_media = media_cache.clone();
+            let bg_ext = external_media.clone();
+            let bg_pref = preferred_media_id.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_millis(850));
+                loop {
+                    interval.tick().await;
+                    if let Ok(m) = run_blocking_timeout(1500, || Ok(system_controls::read_windows_metrics())).await {
+                        let mut w = bg_metrics.write().await;
+                        *w = m;
+                    }
+                    let pref = bg_pref.read().await.clone();
+                    let ext_c = bg_ext.clone();
+                    if let Ok(snap) = run_blocking_timeout(1500, move || {
+                        Ok(media_audio::query_media_snapshot(pref.as_deref(), &ext_c))
+                    })
+                    .await
+                    {
+                        let mut w = bg_media.write().await;
+                        *w = snap;
+                    }
+                }
+            });
+
+            // Background hit-test (25ms) & fullscreen visibility thread.
+            // Strictly caches previous values and ONLY invokes Win32/Tauri APIs on actual transitions.
             #[cfg(windows)]
             {
                 let hit_app = app.handle().clone();
                 let hit_state = overlay.clone();
                 std::thread::spawn(move || {
-                    let mut last_ignore = true;
+                    let mut last_ignore: Option<bool> = Some(true);
                     let mut hidden_by_fs = false;
+                    let mut fs_tick: u32 = 0;
+
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(25));
-                        let Some(main_win) = hit_app.get_webview_window("main") else { continue; };
-                        let Ok(hwnd) = main_win.hwnd() else { continue; };
+                        let Some(main_win) = hit_app.get_webview_window("main") else {
+                            continue;
+                        };
+                        let Ok(hwnd) = main_win.hwnd() else {
+                            continue;
+                        };
                         let raw = hwnd.0 as isize;
                         let ov = hit_state.lock().map(|g| g.clone()).unwrap_or_default();
 
-                        if ov.hide_in_fullscreen && !ov.expanded && !ov.modal_open && !ov.selection_active {
-                            let is_fs = win32_overlay::is_foreground_fullscreen(raw);
-                            let peek = ov.peek_over_fullscreen && win32_overlay::is_cursor_at_top_edge(8);
-                            if is_fs && !peek {
-                                if !hidden_by_fs {
-                                    let _ = main_win.hide();
-                                    hidden_by_fs = true;
+                        fs_tick = fs_tick.wrapping_add(1);
+                        if fs_tick % 10 == 0 {
+                            if ov.hide_in_fullscreen && !ov.expanded && !ov.modal_open && !ov.selection_active {
+                                let is_fs = win32_overlay::is_foreground_fullscreen(raw);
+                                let peek = ov.peek_over_fullscreen && win32_overlay::is_cursor_at_top_edge(8);
+                                let should_hide = is_fs && !peek;
+                                if should_hide != hidden_by_fs {
+                                    if should_hide {
+                                        let _ = main_win.hide();
+                                    } else {
+                                        let _ = main_win.show();
+                                    }
+                                    hidden_by_fs = should_hide;
                                 }
                             } else if hidden_by_fs {
                                 let _ = main_win.show();
                                 hidden_by_fs = false;
                             }
-                        } else if hidden_by_fs {
-                            let _ = main_win.show();
-                            hidden_by_fs = false;
                         }
 
-                        if ov.selection_active || ov.modal_open {
-                            if last_ignore {
-                                let _ = main_win.set_ignore_cursor_events(false);
-                                last_ignore = false;
-                            }
-                            continue;
-                        }
-
-                        let Some((cx, cy, wx, wy, w_px, scale)) = win32_overlay::get_cursor_and_window_pos(raw) else {
-                            continue;
-                        };
-                        let win_center_x = wx as f64 + (w_px as f64) / 2.0;
-                        let factor = (ov.scale_pct / 100.0).max(0.5) * scale;
-
-                        let should_ignore = if ov.expanded {
-                            let half_w = (800.0 / 2.0 + 16.0) * factor;
-                            let max_h = (448.0 + 18.0) * factor;
-                            let inside = (cx as f64) >= win_center_x - half_w
-                                && (cx as f64) <= win_center_x + half_w
-                                && (cy as f64) >= (wy as f64) - 4.0
-                                && (cy as f64) <= (wy as f64) + max_h;
-                            !inside
+                        let should_ignore = if ov.selection_active || ov.modal_open {
+                            false
                         } else if ov.through_mode {
                             true
-                        } else if ov.has_live_card {
-                            let half_w = (ov.collapsed_width.max(360.0) / 2.0 + 14.0) * factor;
-                            let max_h = (ov.collapsed_height + 115.0) * factor;
-                            let inside = (cx as f64) >= win_center_x - half_w
-                                && (cx as f64) <= win_center_x + half_w
-                                && (cy as f64) >= (wy as f64) - 4.0
-                                && (cy as f64) <= (wy as f64) + max_h;
-                            !inside
+                        } else if let Some((cx, cy, wx, wy, w_px, scale)) =
+                            win32_overlay::get_cursor_and_window_pos(raw)
+                        {
+                            let win_center_x = wx as f64 + (w_px as f64) / 2.0;
+                            let factor = (ov.scale_pct / 100.0).max(0.5) * scale;
+
+                            if ov.expanded {
+                                let half_w = (800.0 / 2.0 + 16.0) * factor;
+                                let max_h = (448.0 + 18.0) * factor;
+                                let inside = (cx as f64) >= win_center_x - half_w
+                                    && (cx as f64) <= win_center_x + half_w
+                                    && (cy as f64) >= (wy as f64) - 4.0
+                                    && (cy as f64) <= (wy as f64) + max_h;
+                                !inside
+                            } else if ov.has_live_card {
+                                let half_w = (ov.collapsed_width.max(360.0) / 2.0 + 14.0) * factor;
+                                let max_h = (ov.collapsed_height + 115.0) * factor;
+                                let inside = (cx as f64) >= win_center_x - half_w
+                                    && (cx as f64) <= win_center_x + half_w
+                                    && (cy as f64) >= (wy as f64) - 4.0
+                                    && (cy as f64) <= (wy as f64) + max_h;
+                                !inside
+                            } else {
+                                let half_w = (ov.collapsed_width / 2.0 + 14.0) * factor;
+                                let max_h = (ov.collapsed_height + 16.0) * factor;
+                                let inside = (cx as f64) >= win_center_x - half_w
+                                    && (cx as f64) <= win_center_x + half_w
+                                    && (cy as f64) >= (wy as f64) - 4.0
+                                    && (cy as f64) <= (wy as f64) + max_h;
+                                !inside
+                            }
                         } else {
-                            let half_w = (ov.collapsed_width / 2.0 + 14.0) * factor;
-                            let max_h = (ov.collapsed_height + 16.0) * factor;
-                            let inside = (cx as f64) >= win_center_x - half_w
-                                && (cx as f64) <= win_center_x + half_w
-                                && (cy as f64) >= (wy as f64) - 4.0
-                                && (cy as f64) <= (wy as f64) + max_h;
-                            !inside
+                            continue;
                         };
 
-                        if should_ignore != last_ignore {
+                        if Some(should_ignore) != last_ignore {
                             let _ = main_win.set_ignore_cursor_events(should_ignore);
-                            last_ignore = should_ignore;
+                            last_ignore = Some(should_ignore);
                         }
                     }
                 });
@@ -1338,7 +1668,10 @@ pub fn run() {
                         }
                     }
                     "settings" => {
-                        let _ = open_settings_window(app_handle.clone(), None);
+                        let app_s = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = open_settings_window(app_s, None).await;
+                        });
                     }
                     "quit" => app_handle.exit(0),
                     _ => {}
@@ -1388,6 +1721,8 @@ pub fn run() {
             sync_island_window_state,
             get_system_metrics,
             get_smtc_media,
+            get_smtc_sessions,
+            switch_smtc_session,
             send_media_command,
             set_window_focus_mode,
             set_capture_visibility,

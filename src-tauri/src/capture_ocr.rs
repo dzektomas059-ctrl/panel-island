@@ -19,11 +19,17 @@ pub struct ColorPickResult {
 }
 
 #[cfg(windows)]
-fn wait_info(info: &windows::Foundation::IAsyncInfo) -> Result<(), String> {
+fn wait_info_timeout(info: &windows::Foundation::IAsyncInfo, timeout_ms: u64) -> Result<(), String> {
     use windows::Foundation::AsyncStatus;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         match info.Status().map_err(|e| e.to_string())? {
-            AsyncStatus::Started => std::thread::sleep(std::time::Duration::from_millis(2)),
+            AsyncStatus::Started => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("WinRT async operation timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             AsyncStatus::Completed => return Ok(()),
             status => return Err(format!("WinRT async failed: {:?}", status)),
         }
@@ -160,6 +166,11 @@ pub fn run_windows_ocr(png_bytes: &[u8]) -> Result<String, String> {
     use windows::Graphics::Imaging::BitmapDecoder;
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
 
     let stream = InMemoryRandomAccessStream::new().map_err(|e| e.to_string())?;
     let writer = DataWriter::CreateDataWriter(&stream).map_err(|e| e.to_string())?;
@@ -167,24 +178,24 @@ pub fn run_windows_ocr(png_bytes: &[u8]) -> Result<String, String> {
 
     let store_op = writer.StoreAsync().map_err(|e| e.to_string())?;
     let store_info: IAsyncInfo = store_op.cast().map_err(|e| e.to_string())?;
-    wait_info(&store_info)?;
+    wait_info_timeout(&store_info, 1500)?;
     store_op.GetResults().map_err(|e| e.to_string())?;
     stream.Seek(0).map_err(|e| e.to_string())?;
 
     let dec_op = BitmapDecoder::CreateAsync(&stream).map_err(|e| e.to_string())?;
     let dec_info: IAsyncInfo = dec_op.cast().map_err(|e| e.to_string())?;
-    wait_info(&dec_info)?;
+    wait_info_timeout(&dec_info, 1500)?;
     let decoder = dec_op.GetResults().map_err(|e| e.to_string())?;
 
     let bmp_op = decoder.GetSoftwareBitmapAsync().map_err(|e| e.to_string())?;
     let bmp_info: IAsyncInfo = bmp_op.cast().map_err(|e| e.to_string())?;
-    wait_info(&bmp_info)?;
+    wait_info_timeout(&bmp_info, 1500)?;
     let bitmap = bmp_op.GetResults().map_err(|e| e.to_string())?;
 
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| e.to_string())?;
     let ocr_op = engine.RecognizeAsync(&bitmap).map_err(|e| e.to_string())?;
     let ocr_info: IAsyncInfo = ocr_op.cast().map_err(|e| e.to_string())?;
-    wait_info(&ocr_info)?;
+    wait_info_timeout(&ocr_info, 1800)?;
     let result = ocr_op.GetResults().map_err(|e| e.to_string())?;
     Ok(result.Text().map_err(|e| e.to_string())?.to_string())
 }
