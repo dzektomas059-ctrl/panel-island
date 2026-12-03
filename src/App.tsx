@@ -46,36 +46,16 @@ import { CommandBar } from './components/CommandBar';
 import { ScreenOverlay } from './components/ScreenOverlay';
 import { SettingsModal } from './components/SettingsModal';
 
-const SYNTHWAVE_COVER_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-    <defs>
-      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#E11D64"/>
-        <stop offset="60%" stop-color="#F97316"/>
-        <stop offset="100%" stop-color="#311042"/>
-      </linearGradient>
-    </defs>
-    <rect width="200" height="200" rx="28" fill="url(#sky)"/>
-    <circle cx="100" cy="96" r="42" fill="#FDE68A"/>
-    <g stroke="#241242" stroke-width="4">
-      <line x1="0" y1="112" x2="200" y2="112"/>
-      <line x1="0" y1="124" x2="200" y2="124"/>
-      <line x1="0" y1="136" x2="200" y2="136"/>
-    </g>
-    <path d="M0 175 L58 122 L105 162 L148 128 L200 175 L200 200 L0 200 Z" fill="#18123B"/>
-  </svg>`
-)}`;
-
 const DEFAULT_MEDIA: MediaTrackState = {
-  id: 'track-1',
-  sourceApp: 'Spotify',
-  title: 'Midnight Drive',
-  artist: 'Neon Harbor',
-  coverUrl: SYNTHWAVE_COVER_SVG,
-  accentColor: '#E11D64',
+  id: 'track-idle',
+  sourceApp: 'Плеер',
+  title: '',
+  artist: '',
+  coverUrl: '',
+  accentColor: '#6E87FF',
   isPlaying: false,
-  positionSec: 85,
-  durationSec: 215,
+  positionSec: 0,
+  durationSec: 0,
   volume: 62,
 };
 
@@ -122,10 +102,11 @@ export default function App() {
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
 
+  const [textDraft, setTextDraft] = useState('');
   const [media, setMedia] = useState<MediaTrackState>(DEFAULT_MEDIA);
   const [metrics, setMetrics] = useState<SystemMetrics>(DEFAULT_METRICS);
   const [timer, setTimer] = useState<TimerState>({
-    label: 'Отчёт',
+    label: 'Таймер',
     totalSec: 25 * 60,
     remainingSec: 25 * 60,
     running: false,
@@ -971,6 +952,8 @@ export default function App() {
 
               {activeTab === 'text' && (
                 <TextTab
+                  value={textDraft}
+                  onChange={setTextDraft}
                   clipboardLatest={clipboard[0]?.content}
                   isLightTheme={isLightTheme}
                   t={t}

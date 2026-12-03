@@ -249,87 +249,10 @@ function seedInitialData(): void {
     });
   }
 
-  const folderCount = (db.prepare('SELECT COUNT(*) as c FROM note_folders').get() as { c: number }).c;
-  if (folderCount === 0) {
-    const now = Date.now();
-    const insertNote = db.prepare(
-      'INSERT INTO note_folders (id, name, content_html, tasks_json, updated_at) VALUES (?, ?, ?, ?, ?)'
-    );
-    insertNote.run(
-      'folder-note',
-      'Заметка',
-      'Выпуск в пятницу',
-      JSON.stringify([
-        { id: 't1', text: 'Мини-плеер в пилюле', done: true },
-        { id: 't2', text: 'Записать ролик', done: false, highlight: 'amber' },
-        { id: 't3', text: 'Проверить обновление', done: false },
-        { id: 't4', text: 'Не забыть: позвонить Ане', done: false, highlight: 'blue' },
-      ]),
-      now
-    );
-    insertNote.run(
-      'folder-ideas',
-      'Идеи',
-      'Задумки для следующего релиза',
-      JSON.stringify([
-        { id: 'i1', text: 'Синхронизация буфера с телефоном по локальному WS', done: true },
-        { id: 'i2', text: 'Поддержка горячих клавиш для ярлыков лаунчера', done: false },
-      ]),
-      now
-    );
-    insertNote.run(
-      'folder-shop',
-      'Покупки',
-      'Список на выходные',
-      JSON.stringify([
-        { id: 's1', text: 'Кофе в зёрнах', done: false },
-        { id: 's2', text: 'Кабель USB-C 2м', done: false },
-      ]),
-      now
-    );
-  }
-
-  const reminderCount = (db.prepare('SELECT COUNT(*) as c FROM reminders').get() as { c: number }).c;
-  if (reminderCount === 0) {
-    const now = Date.now();
-    const insRem = db.prepare(
-      'INSERT INTO reminders (id, text, due_at, repeat_rule, completed) VALUES (?, ?, ?, ?, 0)'
-    );
-    insRem.run('rem-1', 'Позвонить поставщику насчёт счёта', now + 25 * 60_000, 'none');
-    insRem.run('rem-2', 'Забрать заказ №48213', now + 24 * 3600_000, 'none');
-  }
-
   const cityCount = (db.prepare('SELECT COUNT(*) as c FROM weather_cities').get() as { c: number }).c;
   if (cityCount === 0) {
     const insCity = db.prepare('INSERT INTO weather_cities (id, name, country, lat, lon) VALUES (?, ?, ?, ?, ?)');
     insCity.run('city-moscow', 'Москва', 'RU', 55.7558, 37.6173);
-    insCity.run('city-spb', 'Санкт-Петербург', 'RU', 59.9343, 30.3351);
-  }
-
-  const clipCount = (db.prepare('SELECT COUNT(*) as c FROM clipboard_items').get() as { c: number }).c;
-  if (clipCount === 0) {
-    const now = Date.now();
-    const insClip = db.prepare(
-      'INSERT INTO clipboard_items (id, kind, content, preview_text, color_hex, source_app, pinned, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    );
-    insClip.run('c1', 'text', 'https://github.com/tauri-apps/tauri', 'https://github.com/tauri-apps/tauri', null, 'chrome', 1, now - 60_000);
-    insClip.run('c2', 'text', 'npm run tauri dev', 'npm run tauri dev', null, 'WindowsTerminal', 0, now - 240_000);
-    insClip.run('c3', 'color', '#6E87FF', '#6E87FF', '#6E87FF', 'Figma', 0, now - 720_000);
-    insClip.run('c4', 'text', 'Встречу перенесли на четверг, 15:00. Повестка та же.', 'Встречу перенесли на четверг, 15:00. Повестка та же.', null, 'Telegram', 0, now - 1_860_000);
-  }
-
-  const shortcutCount = (db.prepare('SELECT COUNT(*) as c FROM launcher_shortcuts').get() as { c: number }).c;
-  if (shortcutCount === 0) {
-    const insSc = db.prepare(
-      'INSERT INTO launcher_shortcuts (id, name, target, kind, icon_key, hotkey) VALUES (?, ?, ?, ?, ?, ?)'
-    );
-    insSc.run('sc-1', 'Проводник', 'explorer.exe', 'app', 'folder', null);
-    insSc.run('sc-2', 'Блокнот', 'notepad.exe', 'app', 'notepad', null);
-    insSc.run('sc-3', 'PowerShell', 'pwsh.exe', 'app', 'terminal', null);
-    insSc.run('sc-4', 'Диспетчер задач', 'taskmgr.exe', 'app', 'monitor', null);
-    insSc.run('sc-5', 'Лупа', 'magnify.exe', 'app', 'zoom', null);
-    insSc.run('sc-6', 'VS Code', 'code.exe', 'app', 'code', null);
-    insSc.run('sc-7', 'Удалённый стол', 'mstsc.exe', 'app', 'rdp', null);
   }
 }
 

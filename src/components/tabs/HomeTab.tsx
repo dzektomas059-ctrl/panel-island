@@ -293,11 +293,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               ) : (
                 <div className="relative z-10 flex flex-col items-center text-center">
                   <div className="w-[84px] h-[84px] rounded-[16px] overflow-hidden shadow-lg border border-white/10 mb-2 bg-[#161922] flex items-center justify-center">
-                    <img
-                      src={media.coverUrl}
-                      alt={media.title}
-                      className="w-full h-full object-cover"
-                    />
+                    {media.coverUrl ? (
+                      <img
+                        src={media.coverUrl}
+                        alt={media.title}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Disc3 className="w-8 h-8 text-[#545C70]" />
+                    )}
                   </div>
                   <div className="text-[14.5px] font-semibold tracking-tight leading-snug truncate max-w-full">
                     {media.title || t.home.noTrack}

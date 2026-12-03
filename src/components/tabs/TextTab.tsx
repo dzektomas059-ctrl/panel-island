@@ -16,6 +16,8 @@ import {
 import { bridge } from '../../lib/bridge';
 
 interface TextTabProps {
+  value?: string;
+  onChange?: (next: string) => void;
   clipboardLatest?: string;
   isLightTheme: boolean;
   t: Translations;
@@ -23,14 +25,20 @@ interface TextTabProps {
 }
 
 export const TextTab: React.FC<TextTabProps> = ({
+  value,
+  onChange,
   clipboardLatest = '',
   isLightTheme,
   t,
   onNotify,
 }) => {
-  const [text, setText] = useState(
-    'ghbdtn! Этот текст набрали не в той раскладке,   с лишними   пробелами\nи рваными\nпереносами.'
-  );
+  const [internalText, setInternalText] = useState('');
+  const text = value !== undefined ? value : internalText;
+  const setText = (updater: string | ((prev: string) => string)) => {
+    const next = typeof updater === 'function' ? updater(text) : updater;
+    if (onChange) onChange(next);
+    else setInternalText(next);
+  };
   const [mode, setMode] = useState<'tools' | 'ai'>('tools');
   const [aiLoading, setAiLoading] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);

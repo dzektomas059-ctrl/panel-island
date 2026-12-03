@@ -222,7 +222,7 @@ export const NoteTab: React.FC<NoteTabProps> = ({
         {/* Rich Note Card */}
         <div className={`${cardSurface} rounded-[20px] p-4 flex-1 flex flex-col justify-between min-h-0`}>
           <div className="flex-1 overflow-y-auto island-scroll space-y-2 pr-1">
-            {activeFolder && (
+            {activeFolder ? (
               <>
                 <input
                   value={activeFolder.contentHtml}
@@ -297,6 +297,28 @@ export const NoteTab: React.FC<NoteTabProps> = ({
                   />
                 </form>
               </>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center gap-2.5 text-[#545C70]">
+                <span className="text-[13px]">Нет заметок</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const created: NoteFolder = {
+                      id: `folder-${Date.now()}`,
+                      name: 'Заметка',
+                      contentHtml: 'Новая заметка',
+                      tasks: [],
+                      updatedAt: Date.now(),
+                    };
+                    onSaveFolder(created);
+                    setActiveFolderId(created.id);
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-[#1F2430] hover:bg-[#282E3D] text-[#F2F5FB] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Создать заметку
+                </button>
+              </div>
             )}
           </div>
 
