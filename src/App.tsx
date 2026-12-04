@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioState,
   ActiveDownloadState,
+  BluetoothDevice,
   CharacterReaction,
   ChatThread,
   ClipboardItem,
@@ -23,13 +24,20 @@ import {
 } from './types/island';
 import { resolveLocale, TRANSLATIONS } from './i18n/translations';
 import {
+  applyAudioSessionPatch,
+  applyControlsOptimisticPatch,
   applySettingsPatch,
   computeIslandHitAndPull,
+  formatUptimeLabel,
   mergeUniqueById,
   resolveActivePillState,
+  shallowEqualMedia,
+  shallowEqualMetrics,
   shouldHoverOpenIsland,
+  type IslandRect,
 } from './lib/pureLogic';
 import { bridge, isTauriRuntime } from './lib/bridge';
+import { acquireRecordingStreamOrFallback, captureWebDisplayOrFallback } from './lib/webCapture';
 import { LiquidEdgeCanvas } from './components/LiquidEdgeCanvas';
 import { IslandSurface } from './components/IslandSurface';
 import { CollapsedPill } from './components/CollapsedPill';
@@ -159,12 +167,19 @@ export default function App() {
     endTimeMs: null,
   });
 
-  const [nowTime, setNowTime] = useState(() => new Date());
+  const [islandHidden, setIslandHidden] = useState(false);
   const [reaction, setReaction] = useState<CharacterReaction>('idle');
-  const [cursorOffset, setCursorOffset] = useState({ x: 0, y: 0 });
   const [activeCard, setActiveCard] = useState<LiveEventCard | null>(null);
   const [cardHovered, setCardHovered] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [taskMgrData, setTaskMgrData] = useState<{
+    hostname?: string;
+    cpuCount?: number;
+    memUsedPct?: number;
+    totalMemGb?: number;
+    uptimeSec?: number;
+    processes?: Array<{ pid: number; name: string; cpu: number; mem: number }>;
+  } | null>(null);
 
   const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceRms, setVoiceRms] = useState(0);
@@ -190,15 +205,31 @@ export default function App() {
   const voiceSecTimerRef = useRef<number | null>(null);
   const screenRecorderRef = useRef<MediaRecorder | null>(null);
   const screenTimerRef = useRef<number | null>(null);
+  const screenRecordStopExtraRef = useRef<() => void>(() => {});
+  const isLightThemeRef = useRef(false);
   const bodyHitRef = useRef<HTMLDivElement | null>(null);
   const pullTargetRef = useRef({ active: false, strength: 0, localX: 120 });
   const dismissedReminderIdsRef = useRef<Set<string>>(new Set());
+  const cachedRectRef = useRef<IslandRect | null>(null);
+  const isAnimatingRef = useRef(false);
+  const pendingMetricsRef = useRef<SystemMetrics | null>(null);
+  const pendingMediaRef = useRef<MediaTrackState | null>(null);
+  const pendingSessionsRef = useRef<MediaTrackState[] | null>(null);
+  const processCursorMoveRef = useRef<(x: number, y: number) => void>(() => {});
+  const scheduleAutoCloseRef = useRef<() => void>(() => {});
+  const clearTimersRef = useRef<() => void>(() => {});
+
+  const controlsRef = useRef<SystemControlsState | null>(null);
+  controlsRef.current = controls;
+  const audioRef = useRef<AudioState | null>(null);
+  audioRef.current = audio;
 
   const stateRefs = useRef({
     expanded: false,
     pinned: false,
+    islandHidden: false,
     throughMode: false,
-    hoverOpenDelayMs: 180,
+    hoverOpenDelayMs: 105,
     scalePct: 100,
     modalOpen: false,
     hasActiveCard: false,
@@ -206,10 +237,11 @@ export default function App() {
   stateRefs.current = {
     expanded,
     pinned,
+    islandHidden,
     throughMode: Boolean(settings?.throughMode),
-    hoverOpenDelayMs: settings?.hoverOpenDelayMs ?? 180,
+    hoverOpenDelayMs: settings?.hoverOpenDelayMs ?? 105,
     scalePct: settings?.scalePct ?? 100,
-    modalOpen: settingsOpen || commandOpen || Boolean(overlayMode),
+    modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData),
     hasActiveCard: Boolean(activeCard),
   };
 
@@ -272,12 +304,54 @@ export default function App() {
     };
   }, []);
 
-  // Live clock tick
-  useEffect(() => {
-    if (isSettingsWindow) return;
-    const id = window.setInterval(() => setNowTime(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, [isSettingsWindow]);
+  const applyMetricsSafely = useCallback((next: SystemMetrics) => {
+    if (isAnimatingRef.current) {
+      pendingMetricsRef.current = next;
+      return;
+    }
+    setMetrics((prev) => (shallowEqualMetrics(prev, next) ? prev : next));
+  }, []);
+
+  const applyMediaSafely = useCallback((activeTrack: MediaTrackState, sessions?: MediaTrackState[]) => {
+    if (isAnimatingRef.current) {
+      pendingMediaRef.current = activeTrack;
+      if (sessions) pendingSessionsRef.current = sessions;
+      return;
+    }
+    if (sessions) {
+      setMediaSessions((prev) => {
+        if (
+          prev.length === sessions.length &&
+          prev.every((p, idx) => shallowEqualMedia(p, sessions[idx]))
+        ) {
+          return prev;
+        }
+        return sessions;
+      });
+    }
+    setMedia((prev) => (shallowEqualMedia(prev, activeTrack) ? prev : activeTrack));
+  }, []);
+
+  const handleAnimatingChange = useCallback((animating: boolean) => {
+    isAnimatingRef.current = animating;
+    if (!animating) {
+      if (pendingMetricsRef.current) {
+        const m = pendingMetricsRef.current;
+        pendingMetricsRef.current = null;
+        setMetrics((prev) => (shallowEqualMetrics(prev, m) ? prev : m));
+      }
+      if (pendingMediaRef.current) {
+        const track = pendingMediaRef.current;
+        const sessions = pendingSessionsRef.current;
+        pendingMediaRef.current = null;
+        pendingSessionsRef.current = null;
+        if (sessions) {
+          setMediaSessions(sessions);
+        }
+        setMedia((prev) => (shallowEqualMedia(prev, track) ? prev : track));
+      }
+    }
+  }, []);
 
   // Auto-dismiss transient notification cards after 6s (paused on hover; urgent alerts remain until clicked)
   useEffect(() => {
@@ -298,6 +372,7 @@ export default function App() {
     if (settings.theme === 'dark') return false;
     return controls ? !controls.windowsDarkTheme : false;
   }, [settings, controls]);
+  isLightThemeRef.current = isLightTheme;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -338,18 +413,15 @@ export default function App() {
 
   // Poll real Windows SMTC media session + Sutemi Music fallback every 850ms in Tauri
   const refreshSmtcNow = useCallback(() => {
-    if (!isTauri || isSettingsWindow) return;
+    if (!isTauri || isSettingsWindow || stateRefs.current.islandHidden) return;
     Promise.all([bridge.getSmtcMedia(), bridge.getSmtcSessions()])
       .then(([activeTrack, sessions]) => {
-        setMediaSessions(Array.isArray(sessions) ? sessions : []);
-        if (activeTrack && activeTrack.title) {
-          setMedia(activeTrack);
-        } else {
-          setMedia(DEFAULT_MEDIA);
-        }
+        const sessionList = Array.isArray(sessions) ? sessions : [];
+        const nextTrack = activeTrack && activeTrack.title ? activeTrack : DEFAULT_MEDIA;
+        applyMediaSafely(nextTrack, sessionList);
       })
       .catch(() => {});
-  }, [isSettingsWindow, isTauri]);
+  }, [applyMediaSafely, isSettingsWindow, isTauri]);
 
   const switchMediaSession = useCallback(() => {
     if (!isTauri) return;
@@ -364,13 +436,13 @@ export default function App() {
       .switchSmtcSession(next.id)
       .then((switched) => {
         if (switched && switched.title) {
-          setMedia(switched);
+          applyMediaSafely(switched);
         } else {
           refreshSmtcNow();
         }
       })
       .catch(() => refreshSmtcNow());
-  }, [isTauri, media.id, mediaSessions, refreshSmtcNow]);
+  }, [applyMediaSafely, isTauri, media.id, mediaSessions, refreshSmtcNow]);
 
   useEffect(() => {
     if (!isTauri || isSettingsWindow) return;
@@ -383,21 +455,47 @@ export default function App() {
 
   // Smart metrics polling: ONLY when Controls tab is open OR system_load / privacy pill needs updates
   useEffect(() => {
-    if (!settings || isSettingsWindow) return;
+    if (!settings || isSettingsWindow || islandHidden) return;
     const needsMetrics =
       (expanded && activeTab === 'controls') ||
       (!expanded && (settings.liveEvents.system_load || settings.liveEvents.privacy_mic_cam));
     if (!needsMetrics) return;
 
     const poll = () => {
-      bridge.getSystemMetrics().then(setMetrics).catch(() => {});
+      bridge.getSystemMetrics().then(applyMetricsSafely).catch(() => {});
     };
     poll();
     const id = window.setInterval(poll, 2000);
     return () => window.clearInterval(id);
-  }, [expanded, activeTab, settings?.liveEvents.system_load, settings?.liveEvents.privacy_mic_cam, isSettingsWindow]);
+  }, [
+    expanded,
+    activeTab,
+    islandHidden,
+    settings?.liveEvents.system_load,
+    settings?.liveEvents.privacy_mic_cam,
+    isSettingsWindow,
+    applyMetricsSafely,
+  ]);
 
-  // Unified global cursor hit-testing: auto-open on hover, auto-close on leave (~270ms), instant close on outside click
+  // Refresh live Windows/OS controls and Core Audio mixer state when opening Controls or Home tab
+  useEffect(() => {
+    if (!loaded || isSettingsWindow || !expanded) return;
+    if (activeTab === 'controls') {
+      bridge
+        .getSystemControls(false)
+        .then((fresh) => setControls(fresh))
+        .catch(() => {});
+    } else if (activeTab === 'home') {
+      bridge
+        .getAudioState()
+        .then((fresh) => setAudio(fresh))
+        .catch(() => {});
+    }
+  }, [activeTab, expanded, isSettingsWindow, loaded]);
+
+  // Unified global cursor hit-testing (DOM + Tauri Win32 cursor-move):
+  // - Tight collapsed bounds + 105ms hover-intent dwell (instant open on click)
+  // - Generous expanded hysteresis (22px buffer + 240ms leave delay) so edge sweeps never flicker
   useEffect(() => {
     if (isSettingsWindow) return;
     const clearHoverOpen = () => {
@@ -412,6 +510,12 @@ export default function App() {
         closeTimerRef.current = null;
       }
     };
+    const clearAllTimers = () => {
+      clearHoverOpen();
+      clearCloseTimer();
+    };
+    clearTimersRef.current = clearAllTimers;
+
     const blurIslandFocus = () => {
       const active = document.activeElement as HTMLElement | null;
       if (active && bodyHitRef.current?.contains(active)) {
@@ -424,40 +528,55 @@ export default function App() {
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null;
         const st = stateRefs.current;
-        if (st.expanded && !st.pinned && !st.modalOpen) {
+        if (st.expanded && !st.pinned && !st.modalOpen && !st.islandHidden) {
           blurIslandFocus();
           setExpanded(false);
         }
-      }, 270);
+      }, 240);
+    };
+    scheduleAutoCloseRef.current = scheduleAutoClose;
+
+    const readBodyRect = (): IslandRect | null => {
+      if (cachedRectRef.current && cachedRectRef.current.width > 0) {
+        return cachedRectRef.current;
+      }
+      const el = bodyHitRef.current;
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) {
+        cachedRectRef.current = {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      }
+      return cachedRectRef.current;
     };
 
-    const onWindowMouseMove = (e: MouseEvent) => {
-      const cx = window.innerWidth / 2;
-      setCursorOffset({
-        x: (e.clientX - cx) / 300,
-        y: (e.clientY - 40) / 300,
-      });
-
-      const bodyEl = bodyHitRef.current;
-      if (!bodyEl) return;
+    const processCursorMove = (clientX: number, clientY: number) => {
       const st = stateRefs.current;
-      if (st.modalOpen) {
+      if (st.modalOpen || st.islandHidden) {
         pullTargetRef.current.active = false;
         pullTargetRef.current.strength = 0;
-        clearHoverOpen();
-        clearCloseTimer();
+        clearAllTimers();
         return;
       }
 
-      const rect = bodyEl.getBoundingClientRect();
+      const rect = readBodyRect();
+      if (!rect) return;
+
+      const hitMargin = st.expanded ? 22 : 6;
       const { insideBody, pullActive, pullStrength, pullLocalX } = computeIslandHitAndPull({
-        clientX: e.clientX,
-        clientY: e.clientY,
+        clientX,
+        clientY,
         rect,
         expanded: st.expanded,
         scalePct: st.scalePct,
         earWidth: st.expanded ? 16 : 14,
-        hitMargin: 12,
+        hitMargin,
       });
 
       pullTargetRef.current.active = pullActive;
@@ -476,13 +595,14 @@ export default function App() {
           }) &&
           hoverOpenTimerRef.current === null
         ) {
+          const dwellMs = Math.max(40, st.hoverOpenDelayMs);
           hoverOpenTimerRef.current = window.setTimeout(() => {
             hoverOpenTimerRef.current = null;
             const cur = stateRefs.current;
-            if (!cur.throughMode && !cur.modalOpen && !cur.hasActiveCard) {
+            if (!cur.throughMode && !cur.modalOpen && !cur.hasActiveCard && !cur.islandHidden) {
               setExpanded(true);
             }
-          }, st.hoverOpenDelayMs);
+          }, dwellMs);
         }
       } else {
         clearHoverOpen();
@@ -491,25 +611,29 @@ export default function App() {
         }
       }
     };
+    processCursorMoveRef.current = processCursorMove;
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      processCursorMove(e.clientX, e.clientY);
+    };
 
     const onDocumentMouseLeave = () => {
       pullTargetRef.current.active = false;
       pullTargetRef.current.strength = 0;
       clearHoverOpen();
       const st = stateRefs.current;
-      if (st.expanded && !st.pinned && !st.modalOpen) {
+      if (st.expanded && !st.pinned && !st.modalOpen && !st.islandHidden) {
         scheduleAutoClose();
       }
     };
 
     const onWindowMouseDown = (e: MouseEvent) => {
       const st = stateRefs.current;
-      if (st.modalOpen) return;
+      if (st.modalOpen || st.islandHidden) return;
       const bodyEl = bodyHitRef.current;
       if (bodyEl && e.target instanceof Node && bodyEl.contains(e.target)) return;
 
-      clearHoverOpen();
-      clearCloseTimer();
+      clearAllTimers();
       pullTargetRef.current.active = false;
       pullTargetRef.current.strength = 0;
       blurIslandFocus();
@@ -518,15 +642,20 @@ export default function App() {
       }
     };
 
-    window.addEventListener('mousemove', onWindowMouseMove);
+    const onResize = () => {
+      cachedRectRef.current = null;
+    };
+
+    window.addEventListener('mousemove', onWindowMouseMove, { passive: true });
     document.addEventListener('mouseleave', onDocumentMouseLeave);
     window.addEventListener('mousedown', onWindowMouseDown);
+    window.addEventListener('resize', onResize);
     return () => {
-      clearHoverOpen();
-      clearCloseTimer();
+      clearAllTimers();
       window.removeEventListener('mousemove', onWindowMouseMove);
       document.removeEventListener('mouseleave', onDocumentMouseLeave);
       window.removeEventListener('mousedown', onWindowMouseDown);
+      window.removeEventListener('resize', onResize);
     };
   }, [isSettingsWindow]);
 
@@ -621,23 +750,143 @@ export default function App() {
     [showToast]
   );
 
-  const updateControls = useCallback((patch: Partial<SystemControlsState>) => {
-    setControls((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, ...patch };
-      bridge.updateControls(next).catch(() => {});
-      return next;
+  const updateControls = useCallback(
+    (patch: Partial<SystemControlsState>) => {
+      const prev = controlsRef.current;
+      if (!prev) return;
+      const optimistic = applyControlsOptimisticPatch(prev, patch);
+      setControls(optimistic);
+      bridge
+        .updateControls(patch)
+        .then((authoritative) => {
+          if (authoritative && typeof authoritative.wifiEnabled === 'boolean') {
+            setControls(authoritative);
+          }
+        })
+        .catch((err) => {
+          setControls(prev);
+          const msg = err instanceof Error ? err.message : String(err);
+          showToast(msg || 'Не удалось применить системную настройку');
+        });
+    },
+    [showToast]
+  );
+
+  const refreshControls = useCallback(
+    (forceBt = false) => {
+      bridge
+        .getSystemControls(forceBt)
+        .then((fresh) => setControls(fresh))
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Не удалось обновить устройства');
+        });
+    },
+    [showToast]
+  );
+
+  const handleConnectWifi = useCallback(
+    (ssid: string) => {
+      const prev = controlsRef.current;
+      bridge
+        .connectWifiNetwork(ssid)
+        .then((fresh) => {
+          setControls(fresh);
+          showToast(`Wi-Fi: ${fresh.wifiSsid || ssid}`);
+        })
+        .catch((err) => {
+          if (prev) setControls(prev);
+          showToast(err instanceof Error ? err.message : `Не удалось подключиться к ${ssid}`);
+        });
+    },
+    [showToast]
+  );
+
+  const handleConnectBluetoothDevice = useCallback(
+    (dev: BluetoothDevice) => {
+      if (isTauri) {
+        bridge
+          .openBluetoothSettings()
+          .then(() => showToast(`Управление «${dev.name}» открыто в параметрах Windows`))
+          .catch((err) => showToast(err instanceof Error ? err.message : 'Не удалось открыть Bluetooth'));
+        return;
+      }
+      const cur = controlsRef.current;
+      if (!cur) return;
+      updateControls({
+        bluetoothEnabled: true,
+        bluetoothDevices: cur.bluetoothDevices.map((d) =>
+          d.id === dev.id ? { ...d, connected: !d.connected } : d
+        ),
+      });
+    },
+    [isTauri, showToast, updateControls]
+  );
+
+  const handleOpenBluetoothSettings = useCallback(() => {
+    bridge.openBluetoothSettings().catch((err) => {
+      showToast(err instanceof Error ? err.message : 'Не удалось открыть параметры Bluetooth');
     });
+  }, [showToast]);
+
+  const handleOpenTaskManager = useCallback(() => {
+    bridge
+      .openTaskManager()
+      .then((res) => {
+        if (res.mode === 'tauri') {
+          showToast('Диспетчер задач запущен');
+        } else {
+          setTaskMgrData(res);
+        }
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Не удалось запустить Диспетчер задач');
+      });
+  }, [showToast]);
+
+  const refreshAudio = useCallback(() => {
+    bridge
+      .getAudioState()
+      .then((fresh) => setAudio(fresh))
+      .catch(() => {});
   }, []);
 
-  const updateAudio = useCallback((patch: Partial<AudioState>) => {
-    setAudio((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, ...patch };
-      bridge.updateAudio(next).catch(() => {});
-      return next;
-    });
-  }, []);
+  const updateAudio = useCallback(
+    (patch: Partial<AudioState>) => {
+      const prev = audioRef.current;
+      if (!prev) return;
+      const optimistic = { ...prev, ...patch };
+      setAudio(optimistic);
+      bridge
+        .updateAudio(patch)
+        .then((authoritative) => {
+          if (authoritative && typeof authoritative.masterVolume === 'number') {
+            setAudio(authoritative);
+          }
+        })
+        .catch((err) => {
+          setAudio(prev);
+          showToast(err instanceof Error ? err.message : 'Не удалось изменить параметры звука');
+        });
+    },
+    [showToast]
+  );
+
+  const handleSessionVolumeChange = useCallback(
+    (pid: number, volume: number, muted?: boolean) => {
+      const prev = audioRef.current;
+      if (!prev) return;
+      setAudio(applyAudioSessionPatch(prev, pid, volume, muted));
+      bridge
+        .setAudioSessionVolume(pid, volume, muted)
+        .then((fresh) => {
+          if (fresh && Array.isArray(fresh.sessions)) {
+            setAudio(fresh);
+          }
+        })
+        .catch(() => {});
+    },
+    []
+  );
 
   const handleCleanClipboard = useCallback(async () => {
     try {
@@ -840,27 +1089,38 @@ export default function App() {
     }
   }, [isTauri, showToast, stopVoiceDictation, voiceRecording]);
 
+  const openOverlayClean = useCallback((mode: SelectionOverlayMode) => {
+    clearTimersRef.current();
+    setPinned(false);
+    setExpanded(false);
+    setOverlayMode(mode);
+  }, []);
+
   const toggleScreenRecord = useCallback(async () => {
     if (screenRecording) {
-      if (screenTimerRef.current) window.clearInterval(screenTimerRef.current);
+      if (screenTimerRef.current) {
+        window.clearInterval(screenTimerRef.current);
+        screenTimerRef.current = null;
+      }
       screenRecorderRef.current?.stop();
       setScreenRecording(false);
       setScreenRecordSec(0);
       showToast('Запись экрана сохранена на Полку');
       return;
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      showToast('Запись экрана недоступна');
-      return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const { stream, stopExtra } = await acquireRecordingStreamOrFallback({
+        isLightTheme: isLightThemeRef.current,
+      });
+      screenRecordStopExtraRef.current = stopExtra;
       const recorder = new MediaRecorder(stream);
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
       recorder.onstop = async () => {
+        screenRecordStopExtraRef.current();
+        screenRecordStopExtraRef.current = () => {};
         stream.getTracks().forEach((tr) => tr.stop());
         const blob = new Blob(chunks, { type: 'video/webm' });
         const file = new File([blob], `screen_${Date.now()}.webm`, { type: 'video/webm' });
@@ -881,7 +1141,12 @@ export default function App() {
   }, [screenRecording, showToast]);
 
   const handleFullscreenShot = useCallback(async () => {
+    clearTimersRef.current();
+    setPinned(false);
+    setExpanded(false);
+
     if (isTauri) {
+      await new Promise((r) => window.setTimeout(r, 190));
       try {
         const res = await bridge.captureFullscreen();
         const created = await bridge.addClipboardItem({
@@ -906,48 +1171,28 @@ export default function App() {
       return;
     }
 
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      showToast('Браузер не поддерживает захват экрана');
-      return;
-    }
-
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      const video = document.createElement('video');
-      video.srcObject = stream;
-      video.muted = true;
-      await video.play();
-      await new Promise((r) => window.requestAnimationFrame(() => r(null)));
-
-      const w = video.videoWidth || window.innerWidth;
-      const h = video.videoHeight || window.innerHeight;
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(video, 0, 0, w, h);
-        const url = c.toDataURL('image/png');
-        bridge
-          .addClipboardItem({
-            kind: 'image',
-            content: `Скриншот ${w}×${h}`,
-            previewText: `Скриншот экрана ${w}×${h}`,
-            imageUrl: url,
-            sourceApp: 'Island Capture',
-          })
-          .then((created) => setClipboard((prev) => mergeUniqueById([created], prev)));
-        pushLiveCard({
-          type: 'screenshot',
-          title: 'Скриншот готов',
-          subtitle: `В буфере и в папке · ${w}×${h}`,
-          imageUrl: url,
-          accentColor: '#22C55E',
-        });
-      }
-      stream.getTracks().forEach((tr) => tr.stop());
+      const { canvas } = await captureWebDisplayOrFallback({
+        isLightTheme: isLightThemeRef.current,
+      });
+      const url = canvas.toDataURL('image/png');
+      const created = await bridge.addClipboardItem({
+        kind: 'image',
+        content: `Скриншот ${canvas.width}×${canvas.height}`,
+        previewText: `Скриншот экрана ${canvas.width}×${canvas.height}`,
+        imageUrl: url,
+        sourceApp: 'Island Capture',
+      });
+      setClipboard((prev) => mergeUniqueById([created], prev));
+      pushLiveCard({
+        type: 'screenshot',
+        title: 'Скриншот готов',
+        subtitle: `В буфере и в папке · ${canvas.width}×${canvas.height}`,
+        imageUrl: url,
+        accentColor: '#22C55E',
+      });
     } catch {
-      showToast('Доступ к захвату экрана отклонён браузером');
+      showToast('Не удалось сделать скриншот');
     }
   }, [isTauri, pushLiveCard, showToast]);
 
@@ -955,38 +1200,58 @@ export default function App() {
     (id: string) => {
       switch (id) {
         case 'toggle_island':
-          setExpanded((v) => !v);
+          if (isTauri) {
+            bridge.setIslandHidden(!stateRefs.current.islandHidden).catch(() => {});
+          } else {
+            setIslandHidden((prev) => {
+              const next = !prev;
+              clearTimersRef.current();
+              pullTargetRef.current.active = false;
+              pullTargetRef.current.strength = 0;
+              if (next) {
+                setPinned(false);
+                setExpanded(false);
+                setCommandOpen(false);
+              }
+              return next;
+            });
+          }
           break;
         case 'command_bar':
+          setIslandHidden(false);
           setCommandOpen((o) => !o);
           break;
         case 'ai_chat':
+          setIslandHidden(false);
           setExpanded(true);
           setActiveTab('chat');
           break;
         case 'voice_to_text':
+          setIslandHidden(false);
           toggleVoiceDictation();
           break;
         case 'clipboard':
+          setIslandHidden(false);
           setExpanded(true);
           setActiveTab('clipboard');
           break;
         case 'screenshot_region':
-          setOverlayMode('region_screenshot');
+          openOverlayClean('region_screenshot');
           break;
         case 'screenshot_full':
           handleFullscreenShot();
           break;
         case 'ocr':
-          setOverlayMode('ocr');
+          openOverlayClean('ocr');
           break;
         case 'qr_scan':
-          setOverlayMode('qr_scan');
+          openOverlayClean('qr_scan');
           break;
         case 'color_picker':
-          setOverlayMode('color_picker');
+          openOverlayClean('color_picker');
           break;
         case 'screen_record':
+          setIslandHidden(false);
           toggleScreenRecord();
           break;
         case 'plain_paste':
@@ -1002,7 +1267,7 @@ export default function App() {
           break;
       }
     },
-    [audio, handleCleanClipboard, handleFullscreenShot, showToast, toggleScreenRecord, toggleVoiceDictation, updateAudio]
+    [audio, handleCleanClipboard, handleFullscreenShot, isTauri, openOverlayClean, showToast, toggleScreenRecord, toggleVoiceDictation, updateAudio]
   );
 
   // Tauri real-time event subscriptions (clipboard, phone share, downloads, voice RMS, settings sync, global hotkeys)
@@ -1083,9 +1348,34 @@ export default function App() {
               dispatchActionById(payload.id);
             }
           }),
+          reg<{ hidden: boolean }>('island://visibility', (payload) => {
+            if (isSettingsWindow || typeof payload?.hidden !== 'boolean') return;
+            clearTimersRef.current();
+            pullTargetRef.current.active = false;
+            pullTargetRef.current.strength = 0;
+            if (payload.hidden) {
+              setPinned(false);
+              setExpanded(false);
+              setCommandOpen(false);
+            }
+            setIslandHidden(payload.hidden);
+          }),
+          reg<{ x: number; y: number; inZone: boolean }>('island://cursor-move', (payload) => {
+            if (isSettingsWindow || !payload) return;
+            if (payload.inZone) {
+              processCursorMoveRef.current(payload.x, payload.y);
+            } else {
+              pullTargetRef.current.active = false;
+              pullTargetRef.current.strength = 0;
+              const st = stateRefs.current;
+              if (st.expanded && !st.pinned && !st.modalOpen && !st.islandHidden) {
+                scheduleAutoCloseRef.current();
+              }
+            }
+          }),
           reg<MediaTrackState>('island://external-media-updated', (extMedia) => {
             if (!isSettingsWindow && extMedia?.title) {
-              setMedia(extMedia);
+              applyMediaSafely(extMedia);
             }
           }),
         ]);
@@ -1096,7 +1386,7 @@ export default function App() {
       cancelled = true;
       unlisteners.forEach((u) => u());
     };
-  }, [dispatchActionById, isSettingsWindow, isTauri, pushLiveCard, showToast]);
+  }, [applyMediaSafely, dispatchActionById, isSettingsWindow, isTauri, pushLiveCard, showToast]);
 
   // Dynamic keyboard shortcuts in Web preview & Escape closing
   useEffect(() => {
@@ -1106,6 +1396,8 @@ export default function App() {
           bridge.closeLazySettingsWindow().catch(() => {});
         } else if (overlayMode) {
           setOverlayMode(null);
+        } else if (taskMgrData) {
+          setTaskMgrData(null);
         } else if (commandOpen) {
           setCommandOpen(false);
         } else if (settingsOpen) {
@@ -1124,6 +1416,8 @@ export default function App() {
       for (const hk of settings.hotkeys) {
         if (matchesShortcut(e, hk.keys)) {
           if (typingInInput && hk.id !== 'command_bar' && hk.id !== 'toggle_island') continue;
+          // In Tauri desktop runtime, global-shortcut handles toggle_island cleanly
+          if (isTauri && hk.id === 'toggle_island') return;
           e.preventDefault();
           dispatchActionById(hk.id);
           return;
@@ -1132,7 +1426,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [commandOpen, dispatchActionById, expanded, isSettingsWindow, overlayMode, pinned, settings, settingsOpen]);
+  }, [commandOpen, dispatchActionById, expanded, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen]);
 
   const activePillState = useMemo(
     () =>
@@ -1167,6 +1461,91 @@ export default function App() {
               ? 280
               : 240;
   const collapsedHeight = activeCard ? 66 : 42;
+
+  // Keep cached target bounding box fresh whenever target dimensions or scale change (zero getBoundingClientRect in mousemove)
+  useLayoutEffect(() => {
+    cachedRectRef.current = null;
+    const el = bodyHitRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0) {
+      cachedRectRef.current = {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      };
+    }
+  }, [loaded, expanded, collapsedWidth, collapsedHeight, settings?.scalePct, islandHidden]);
+
+  const handleExpandImmediate = useCallback(() => {
+    clearTimersRef.current();
+    setExpanded(true);
+  }, []);
+
+  const handleDismissCard = useCallback((id: string) => {
+    setActiveCard((c) => {
+      if (c?.id === id && c.type === 'reminder' && c.payload?.reminderId) {
+        dismissedReminderIdsRef.current.add(String(c.payload.reminderId));
+      }
+      return c?.id === id ? null : c;
+    });
+  }, []);
+
+  const handleCardMouseEnter = useCallback(() => setCardHovered(true), []);
+  const handleCardMouseLeave = useCallback(() => setCardHovered(false), []);
+
+  const handleCardAction = useCallback(
+    (card: LiveEventCard, secondary?: boolean) => {
+      if (card.type === 'reminder' && card.payload?.reminderId) {
+        const rid = String(card.payload.reminderId);
+        if (secondary) {
+          bridge.updateReminder(rid, { snoozedUntil: Date.now() + 10 * 60_000 });
+          setReminders((prev) =>
+            prev.map((r) => (r.id === rid ? { ...r, snoozedUntil: Date.now() + 10 * 60_000 } : r))
+          );
+        } else {
+          bridge.updateReminder(rid, { completed: true });
+          setReminders((prev) => prev.map((r) => (r.id === rid ? { ...r, completed: true } : r)));
+        }
+      } else if (card.type === 'timer_done' && secondary) {
+        setTimer((prev) => ({
+          ...prev,
+          remainingSec: prev.totalSec,
+          running: true,
+          endTimeMs: Date.now() + prev.totalSec * 1000,
+        }));
+      } else if (card.type === 'color_picker' && card.colorHex) {
+        navigator.clipboard?.writeText(card.colorHex).catch(() => {});
+        showToast(`Цвет ${card.colorHex} скопирован`);
+      } else if (card.type === 'dictated_text') {
+        bridge.pasteIntoActiveWindow(card.title).catch(() => {});
+      }
+      setActiveCard(null);
+    },
+    [showToast]
+  );
+
+  const handleFilesDropped = useCallback(async (files: FileList) => {
+    const added = await bridge.uploadShelfFiles(Array.from(files), 'pc');
+    setShelf((prev) => mergeUniqueById(added, prev));
+    setExpanded(true);
+    setActiveTab('shelf');
+  }, []);
+
+  const handleTogglePin = useCallback(() => {
+    setPinned((prev) => {
+      const nextPin = !prev;
+      if (!nextPin) setExpanded(false);
+      return nextPin;
+    });
+  }, []);
+
+  const handleOpenSettingsGeneral = useCallback(() => {
+    openSettings('general');
+  }, [openSettings]);
 
   // Sync window hit-test dimensions & dynamic window size with Rust overlay thread
   useEffect(() => {
@@ -1300,9 +1679,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Top-Attached Morphing SVG Island */}
+      {/* Unified Top-Attached Morphing Canvas Island */}
       <IslandSurface
         expanded={expanded}
+        hidden={islandHidden}
         collapsedWidth={collapsedWidth}
         collapsedHeight={collapsedHeight}
         expandedWidth={panelWidth}
@@ -1317,11 +1697,11 @@ export default function App() {
         reaction={media.isPlaying ? 'music' : reaction}
         pullTargetRef={pullTargetRef}
         bodyHitRef={bodyHitRef}
+        onAnimatingChange={handleAnimatingChange}
         collapsedContent={
           <CollapsedPill
             pillState={activePillState}
             settings={settings}
-            nowTime={nowTime}
             weather={forecast}
             media={media}
             metrics={metrics}
@@ -1334,55 +1714,16 @@ export default function App() {
             screenRecording={screenRecording}
             screenRecordSec={screenRecordSec}
             reaction={media.isPlaying ? 'music' : reaction}
-            cursorOffset={cursorOffset}
             activeCard={activeCard}
             isLightTheme={isLightTheme}
-            onExpand={() => setExpanded(true)}
+            onExpand={handleExpandImmediate}
             onStopVoice={stopVoiceDictation}
             onStopScreenRecord={toggleScreenRecord}
-            onDismissCard={(id) => {
-              setActiveCard((c) => {
-                if (c?.id === id && c.type === 'reminder' && c.payload?.reminderId) {
-                  dismissedReminderIdsRef.current.add(String(c.payload.reminderId));
-                }
-                return c?.id === id ? null : c;
-              });
-            }}
-            onCardMouseEnter={() => setCardHovered(true)}
-            onCardMouseLeave={() => setCardHovered(false)}
-            onCardAction={(card, secondary) => {
-              if (card.type === 'reminder' && card.payload?.reminderId) {
-                const rid = String(card.payload.reminderId);
-                if (secondary) {
-                  bridge.updateReminder(rid, { snoozedUntil: Date.now() + 10 * 60_000 });
-                  setReminders((prev) =>
-                    prev.map((r) => (r.id === rid ? { ...r, snoozedUntil: Date.now() + 10 * 60_000 } : r))
-                  );
-                } else {
-                  bridge.updateReminder(rid, { completed: true });
-                  setReminders((prev) => prev.map((r) => (r.id === rid ? { ...r, completed: true } : r)));
-                }
-              } else if (card.type === 'timer_done' && secondary) {
-                setTimer((prev) => ({
-                  ...prev,
-                  remainingSec: prev.totalSec,
-                  running: true,
-                  endTimeMs: Date.now() + prev.totalSec * 1000,
-                }));
-              } else if (card.type === 'color_picker' && card.colorHex) {
-                navigator.clipboard?.writeText(card.colorHex).catch(() => {});
-                showToast(`Цвет ${card.colorHex} скопирован`);
-              } else if (card.type === 'dictated_text') {
-                bridge.pasteIntoActiveWindow(card.title).catch(() => {});
-              }
-              setActiveCard(null);
-            }}
-            onFilesDropped={async (files) => {
-              const added = await bridge.uploadShelfFiles(Array.from(files), 'pc');
-              setShelf((prev) => mergeUniqueById(added, prev));
-              setExpanded(true);
-              setActiveTab('shelf');
-            }}
+            onDismissCard={handleDismissCard}
+            onCardMouseEnter={handleCardMouseEnter}
+            onCardMouseLeave={handleCardMouseLeave}
+            onCardAction={handleCardAction}
+            onFilesDropped={handleFilesDropped}
           />
         }
         expandedContent={
@@ -1407,12 +1748,8 @@ export default function App() {
               t={t}
               onSelectTab={setActiveTab}
               onToggleVoice={toggleVoiceDictation}
-              onTogglePin={() => {
-                const nextPin = !pinned;
-                setPinned(nextPin);
-                if (!nextPin) setExpanded(false);
-              }}
-              onOpenSettings={() => openSettings('general')}
+              onTogglePin={handleTogglePin}
+              onOpenSettings={handleOpenSettingsGeneral}
             />
 
             <div className="h-[392px] overflow-hidden">
@@ -1428,8 +1765,10 @@ export default function App() {
                   onMediaUpdate={setMedia}
                   onSwitchMediaSession={switchMediaSession}
                   onRefreshMedia={refreshSmtcNow}
+                  onRefreshAudio={refreshAudio}
                   onAudioChange={updateAudio}
-                  onOpenOverlay={setOverlayMode}
+                  onSessionVolumeChange={handleSessionVolumeChange}
+                  onOpenOverlay={openOverlayClean}
                   onFullscreenShot={handleFullscreenShot}
                   onCleanClipboard={handleCleanClipboard}
                   onToggleScreenRecord={toggleScreenRecord}
@@ -1578,6 +1917,11 @@ export default function App() {
                   isLightTheme={isLightTheme}
                   t={t}
                   onUpdateControls={updateControls}
+                  onRefreshControls={refreshControls}
+                  onConnectWifi={handleConnectWifi}
+                  onConnectBluetoothDevice={handleConnectBluetoothDevice}
+                  onOpenBluetoothSettings={handleOpenBluetoothSettings}
+                  onOpenTaskManager={handleOpenTaskManager}
                   onToggleDarkTheme={() => {
                     const nextDark = !controls.windowsDarkTheme;
                     updateControls({ windowsDarkTheme: nextDark });
@@ -1611,7 +1955,7 @@ export default function App() {
         shortcuts={shortcuts}
         t={t}
         onClose={() => setCommandOpen(false)}
-        onOpenOverlay={setOverlayMode}
+        onOpenOverlay={openOverlayClean}
         onFullscreenShot={handleFullscreenShot}
         onUpdateSettings={updateSettings}
         onUpdateControls={updateControls}
@@ -1643,12 +1987,65 @@ export default function App() {
           bridge.triggerPowerAction('lock').catch(() => {});
           showToast('Экран заблокирован');
         }}
+        onOpenTaskManager={handleOpenTaskManager}
       />
+
+      {/* Web Preview Task Manager Snapshot Modal (Tauri launches native taskmgr.exe directly) */}
+      {!isTauri && taskMgrData && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setTaskMgrData(null)}
+        >
+          <div
+            role="dialog"
+            aria-label="Диспетчер задач"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[540px] rounded-[22px] bg-[#0B0D12] border border-[rgba(200,220,255,0.12)] shadow-2xl overflow-hidden text-[#F2F5FB]"
+          >
+            <div className="px-5 py-3.5 border-b border-white/8 flex items-center justify-between">
+              <div>
+                <div className="text-[14px] font-semibold">Диспетчер задач · {taskMgrData.hostname || 'PC'}</div>
+                <div className="text-[11.5px] text-[#858EA3]">
+                  Ядер: {taskMgrData.cpuCount ?? '-'} · Память: {taskMgrData.memUsedPct ?? 0}% ({taskMgrData.totalMemGb ?? 0} ГБ)
+                  {typeof taskMgrData.uptimeSec === 'number' ? ` · Аптайм: ${formatUptimeLabel(taskMgrData.uptimeSec)}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTaskMgrData(null)}
+                className="px-3 py-1 rounded-xl bg-[#181C26] hover:bg-[#232836] text-[12px] text-[#CBD5E1] cursor-pointer"
+              >
+                Закрыть
+              </button>
+            </div>
+            <div className="p-3 max-h-[300px] overflow-y-auto island-scroll">
+              <div className="grid grid-cols-[1fr_72px_72px_72px] text-[11px] text-[#858EA3] px-3 py-1.5 border-b border-white/6">
+                <span>Процесс</span>
+                <span className="text-right">PID</span>
+                <span className="text-right">CPU %</span>
+                <span className="text-right">RAM %</span>
+              </div>
+              {(taskMgrData.processes || []).map((p) => (
+                <div
+                  key={p.pid}
+                  className="grid grid-cols-[1fr_72px_72px_72px] text-[12px] px-3 py-1.5 rounded-lg hover:bg-white/4 tabular-nums"
+                >
+                  <span className="truncate font-medium">{p.name}</span>
+                  <span className="text-right text-[#858EA3]">{p.pid}</span>
+                  <span className="text-right">{p.cpu.toFixed(1)}</span>
+                  <span className="text-right text-[#858EA3]">{p.mem.toFixed(1)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Lazy Screen Selection Overlay */}
       {overlayMode && (
         <ScreenOverlay
           mode={overlayMode}
+          isLightTheme={isLightTheme}
           onClose={() => setOverlayMode(null)}
           onError={showToast}
           onCapturedImage={(url, w, h) => {
@@ -1699,7 +2096,7 @@ export default function App() {
               title: `${hex} · в буфере`,
               subtitle: rgb,
               colorHex: hex,
-              colorPalette: [hex, '#6E87FF', '#22C55E', '#F5A623'],
+              colorPalette: Array.from(new Set([hex, '#6E87FF', '#22C55E', '#F5A623', '#E11D64'])).slice(0, 4),
               accentColor: '#22C55E',
               actionLabel: 'Копировать',
             });

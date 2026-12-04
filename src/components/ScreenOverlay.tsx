@@ -3,9 +3,12 @@ import { X, Check, Pipette, QrCode, ScanText, Crop } from 'lucide-react';
 import jsQR from 'jsqr';
 import type { SelectionOverlayMode } from '../types/island';
 import { bridge, isTauriRuntime } from '../lib/bridge';
+import { computePhysicalSelectionRect } from '../lib/pureLogic';
+import { captureWebDisplayOrFallback } from '../lib/webCapture';
 
 interface ScreenOverlayProps {
   mode: SelectionOverlayMode | null;
+  isLightTheme?: boolean;
   onClose: () => void;
   onCapturedImage: (dataUrl: string, width: number, height: number) => void;
   onOcrResult: (text: string) => void;
@@ -16,6 +19,7 @@ interface ScreenOverlayProps {
 
 export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
   mode,
+  isLightTheme = false,
   onClose,
   onCapturedImage,
   onOcrResult,
@@ -34,6 +38,7 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
 
   const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const scaleRef = useRef<number>(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
 
   useEffect(() => {
     if (!mode) return;
@@ -60,17 +65,44 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       img.src = dataUrl;
     };
 
+    const drawCanvasToSnapshot = (srcCanvas: HTMLCanvasElement) => {
+      if (cancelled) return;
+      const canvas = snapshotCanvasRef.current;
+      if (!canvas) return;
+      canvas.width = srcCanvas.width;
+      canvas.height = srcCanvas.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(srcCanvas, 0, 0);
+        setFrameReady(true);
+      }
+    };
+
     if (isTauri) {
       (async () => {
         try {
-          const full = await bridge.captureFullscreen();
+          // For color picker, optionally grab desktop pixels before showing dimming layer;
+          // for region/OCR/QR, open the fullscreen crosshair immediately with zero startup lag!
+          if (mode === 'color_picker') {
+            bridge
+              .captureFullscreen()
+              .then((full) => {
+                if (cancelled) return;
+                originRef.current = { x: full.originX ?? 0, y: full.originY ?? 0 };
+                drawImageToSnapshot(full.dataUrl);
+              })
+              .catch(() => {});
+          }
+          const bounds = await bridge.setSelectionFullscreen(true);
           if (cancelled) return;
-          originRef.current = { x: full.originX ?? 0, y: full.originY ?? 0 };
-          drawImageToSnapshot(full.dataUrl);
-          await bridge.setSelectionFullscreen(true);
+          if (bounds) {
+            originRef.current = { x: bounds.originX, y: bounds.originY };
+            scaleRef.current = bounds.scale > 0 ? bounds.scale : window.devicePixelRatio || 1;
+          }
+          setFrameReady(true);
         } catch (err) {
           if (!cancelled) {
-            onError?.(err instanceof Error ? err.message : 'Не удалось захватить экран');
+            onError?.(err instanceof Error ? err.message : 'Не удалось открыть выделение экрана');
             onClose();
           }
         }
@@ -82,13 +114,35 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       };
     }
 
-    // Web preview path: EyeDropper for color picker if supported; otherwise real getDisplayMedia frame
-    if (mode === 'color_picker' && typeof window !== 'undefined' && 'EyeDropper' in window) {
+    // Web preview path: try EyeDropper for color picker when explicitly supported & permitted;
+    // if iframe Permissions-Policy blocks EyeDropper or getDisplayMedia, fall back to Canvas capture cleanly.
+    const launchWebFallbackCanvas = async () => {
+      try {
+        const res = await captureWebDisplayOrFallback({ isLightTheme });
+        drawCanvasToSnapshot(res.canvas);
+      } catch {
+        if (!cancelled) {
+          onError?.('Не удалось подготовить кадр экрана');
+          onClose();
+        }
+      }
+    };
+
+    const canTryNativeEyeDropper =
+      mode === 'color_picker' &&
+      typeof window !== 'undefined' &&
+      'EyeDropper' in window &&
+      window.self === window.top &&
+      !navigator.webdriver;
+
+    if (canTryNativeEyeDropper) {
+      const openedAt = performance.now();
       const ed = new (window as unknown as {
         EyeDropper: new () => { open: () => Promise<{ sRGBHex: string }> };
       }).EyeDropper();
       ed.open()
         .then((res) => {
+          if (cancelled) return;
           const hex = res.sRGBHex.toUpperCase();
           const r = parseInt(hex.slice(1, 3), 16);
           const g = parseInt(hex.slice(3, 5), 16);
@@ -96,63 +150,42 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
           onColorPicked(hex, `rgb(${r}, ${g}, ${b})`);
           onClose();
         })
-        .catch(() => onClose());
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const elapsed = performance.now() - openedAt;
+          const name = err instanceof DOMException ? err.name : '';
+          if (name === 'AbortError' && elapsed >= 250) {
+            onClose();
+          } else {
+            launchWebFallbackCanvas();
+          }
+        });
       return () => {
         cancelled = true;
       };
     }
 
-    (async () => {
-      if (!navigator.mediaDevices?.getDisplayMedia) {
-        onError?.('Браузер не поддерживает захват экрана (getDisplayMedia)');
-        onClose();
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        const video = document.createElement('video');
-        video.srcObject = stream;
-        video.muted = true;
-        await video.play();
-        await new Promise((r) => window.requestAnimationFrame(() => r(null)));
-        if (!cancelled && snapshotCanvasRef.current) {
-          const canvas = snapshotCanvasRef.current;
-          canvas.width = video.videoWidth || window.innerWidth;
-          canvas.height = video.videoHeight || window.innerHeight;
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          if (ctx) {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            setFrameReady(true);
-          }
-        }
-        stream.getTracks().forEach((tr) => tr.stop());
-      } catch {
-        if (!cancelled) {
-          onError?.('Доступ к захвату экрана отклонён браузером');
-          onClose();
-        }
-      }
-    })();
+    launchWebFallbackCanvas();
 
     return () => {
       cancelled = true;
     };
-  }, [mode, isTauri]);
+  }, [mode, isTauri, isLightTheme]);
 
   if (!mode) return null;
 
   const sampleCanvasPixel = (clientX: number, clientY: number) => {
     const canvas = snapshotCanvasRef.current;
-    if (!canvas || !frameReady || canvas.width === 0 || canvas.height === 0) return null;
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
 
     let px: number;
     let py: number;
     if (isTauri) {
-      const dpr = window.devicePixelRatio || 1;
-      const sx = Math.round((window.screenX + clientX) * dpr) - originRef.current.x;
-      const sy = Math.round((window.screenY + clientY) * dpr) - originRef.current.y;
+      const dpr = scaleRef.current || window.devicePixelRatio || 1;
+      const sx = Math.round(clientX * dpr);
+      const sy = Math.round(clientY * dpr);
       px = Math.max(0, Math.min(canvas.width - 1, sx));
       py = Math.max(0, Math.min(canvas.height - 1, sy));
     } else {
@@ -185,28 +218,25 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
     }
 
     if (isTauri) {
-      const dpr = window.devicePixelRatio || 1;
-      const sx = Math.round((window.screenX + rect.left) * dpr);
-      const sy = Math.round((window.screenY + rect.top) * dpr);
-      const sw = Math.max(4, Math.round(rect.width * dpr));
-      const sh = Math.max(4, Math.round(rect.height * dpr));
+      const dpr = scaleRef.current || window.devicePixelRatio || 1;
+      const phys = computePhysicalSelectionRect(rect, originRef.current, dpr);
 
       setHiddenForCapture(true);
-      await new Promise((r) => window.setTimeout(r, 45));
+      await new Promise((r) => window.setTimeout(r, 50));
 
       try {
         if (mode === 'qr_scan') {
-          const decoded = await bridge.scanQrRegion(sx, sy, sw, sh);
+          const decoded = await bridge.scanQrRegion(phys.x, phys.y, phys.width, phys.height);
           onQrResult(decoded);
         } else if (mode === 'ocr') {
-          const text = await bridge.ocrRegion(sx, sy, sw, sh);
+          const text = await bridge.ocrRegion(phys.x, phys.y, phys.width, phys.height);
           if (!text.trim()) {
             onError?.('Текст в выбранной области не найден');
           } else {
             onOcrResult(text);
           }
         } else {
-          const res = await bridge.captureRegion(sx, sy, sw, sh);
+          const res = await bridge.captureRegion(phys.x, phys.y, phys.width, phys.height);
           onCapturedImage(res.dataUrl, res.width, res.height);
         }
       } catch (err) {
@@ -217,7 +247,7 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       return;
     }
 
-    // Web preview path: crop real captured desktop frame
+    // Web preview path: crop real captured desktop or workspace canvas frame
     const src = snapshotCanvasRef.current;
     if (!src || !frameReady) {
       onError?.('Кадр экрана ещё не готов');
@@ -285,9 +315,9 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
       onMouseDown={async (e) => {
         if (mode === 'color_picker') {
           if (isTauri) {
-            const dpr = window.devicePixelRatio || 1;
-            const sx = Math.round((window.screenX + e.clientX) * dpr);
-            const sy = Math.round((window.screenY + e.clientY) * dpr);
+            const dpr = scaleRef.current || window.devicePixelRatio || 1;
+            const sx = originRef.current.x + Math.round(e.clientX * dpr);
+            const sy = originRef.current.y + Math.round(e.clientY * dpr);
             setHiddenForCapture(true);
             await new Promise((r) => window.setTimeout(r, 35));
             try {
@@ -319,14 +349,14 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
         hiddenForCapture ? 'opacity-0 pointer-events-none' : 'bg-black/45'
       }`}
     >
-      {/* Frozen clean desktop frame in Web preview (and off-screen pixel source in Tauri) */}
+      {/* Frozen desktop/workspace frame in Web preview (and off-screen pixel source in Tauri) */}
       <canvas
         ref={snapshotCanvasRef}
-        className={isTauri ? 'hidden' : 'fixed inset-0 w-full h-full object-cover pointer-events-none opacity-90'}
+        className={isTauri ? 'hidden' : 'fixed inset-0 w-full h-full object-cover pointer-events-none opacity-95'}
       />
 
       {!isTauri && frameReady && (
-        <div className="fixed inset-0 bg-black/35 pointer-events-none" />
+        <div className="fixed inset-0 bg-black/30 pointer-events-none" />
       )}
 
       {/* Top instruction badge */}
@@ -342,6 +372,9 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
         </span>
         <button
           type="button"
+          aria-label="Закрыть выделение экрана"
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             onClose();
@@ -360,6 +393,7 @@ export const ScreenOverlay: React.FC<ScreenOverlayProps> = ({
         >
           <div className="w-7 h-7 rounded-md border border-white" style={{ backgroundColor: hoverHex }} />
           <span className="text-[10px] font-mono text-[#F2F5FB]">{hoverHex}</span>
+          <span className="text-[8.5px] text-[#858EA3] truncate max-w-[82px]">{hoverRgb}</span>
         </div>
       )}
 

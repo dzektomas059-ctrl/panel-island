@@ -18,9 +18,10 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     GWL_EXSTYLE, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SW_HIDE, SW_SHOWNOACTIVATE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 #[cfg(windows)]
@@ -71,8 +72,10 @@ pub fn set_capture_visibility(hwnd_raw: isize, show_in_captures: bool) {
     }
 }
 
+/// Sizes the fixed transparent overlay window once on startup (clamped to current monitor)
+/// and centers it flush at the top edge (`y = rcMonitor.top`), avoiding any resize during animations.
 #[cfg(windows)]
-pub fn resize_and_center_top(hwnd_raw: isize, width_logical: i32, height_logical: i32) {
+pub fn init_fixed_overlay_window(hwnd_raw: isize, desired_w_logical: i32, desired_h_logical: i32) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
         let dpi = GetDpiForWindow(hwnd).max(96) as f64;
@@ -83,9 +86,10 @@ pub fn resize_and_center_top(hwnd_raw: isize, width_logical: i32, height_logical
             ..Default::default()
         };
         if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-            let phys_w = (width_logical.max(120) as f64 * scale).round() as i32;
-            let phys_h = (height_logical.max(48) as f64 * scale).round() as i32;
-            let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+            let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(320);
+            let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(240);
+            let phys_w = ((desired_w_logical.max(320) as f64 * scale).round() as i32).min(mon_w);
+            let phys_h = ((desired_h_logical.max(240) as f64 * scale).round() as i32).min(mon_h);
             let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
             let y = mi.rcMonitor.top;
 
@@ -113,22 +117,50 @@ pub fn resize_and_center_top(hwnd_raw: isize, width_logical: i32, height_logical
     }
 }
 
+/// Shows the overlay window without stealing focus from any active game or app (`SW_SHOWNOACTIVATE`).
+#[cfg(windows)]
+pub fn show_window_no_activate(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .ok();
+    }
+}
+
+/// Hides the overlay window at OS level once exit animation has finished so DWM renders 0 pixels.
+#[cfg(windows)]
+pub fn hide_window_overlay(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
 #[cfg(windows)]
 pub fn set_selection_fullscreen(
     hwnd_raw: isize,
     active: bool,
     normal_w_logical: i32,
     normal_h_logical: i32,
-) {
+) -> (i32, i32, f64) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
-        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
-        let scale = dpi / 96.0;
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
+        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
+        let scale = dpi / 96.0;
         if GetMonitorInfoW(monitor, &mut mi).as_bool() {
             if active {
                 let w = mi.rcMonitor.right - mi.rcMonitor.left;
@@ -144,25 +176,14 @@ pub fn set_selection_fullscreen(
                 )
                 .ok();
                 set_interactive_focus(hwnd_raw, true);
+                return (mi.rcMonitor.left, mi.rcMonitor.top, scale);
             } else {
-                let phys_w = (normal_w_logical.max(120) as f64 * scale).round() as i32;
-                let phys_h = (normal_h_logical.max(48) as f64 * scale).round() as i32;
-                let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
-                let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
-                let y = mi.rcMonitor.top;
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    phys_w,
-                    phys_h,
-                    SWP_NOACTIVATE,
-                )
-                .ok();
+                init_fixed_overlay_window(hwnd_raw, normal_w_logical, normal_h_logical);
                 set_interactive_focus(hwnd_raw, false);
+                return (mi.rcMonitor.left, mi.rcMonitor.top, scale);
             }
         }
+        (0, 0, scale)
     }
 }
 
@@ -337,14 +358,19 @@ pub fn apply_overlay_window_styles(_hwnd_raw: isize) {}
 #[cfg(not(windows))]
 pub fn set_capture_visibility(_hwnd_raw: isize, _show_in_captures: bool) {}
 #[cfg(not(windows))]
-pub fn resize_and_center_top(_hwnd_raw: isize, _width_logical: i32, _height_logical: i32) {}
+pub fn init_fixed_overlay_window(_hwnd_raw: isize, _desired_w_logical: i32, _desired_h_logical: i32) {}
+#[cfg(not(windows))]
+pub fn show_window_no_activate(_hwnd_raw: isize) {}
+#[cfg(not(windows))]
+pub fn hide_window_overlay(_hwnd_raw: isize) {}
 #[cfg(not(windows))]
 pub fn set_selection_fullscreen(
     _hwnd_raw: isize,
     _active: bool,
     _normal_w_logical: i32,
     _normal_h_logical: i32,
-) {
+) -> (i32, i32, f64) {
+    (0, 0, 1.0)
 }
 #[cfg(not(windows))]
 pub fn get_cursor_and_window_pos(_hwnd_raw: isize) -> Option<(i32, i32, i32, i32, i32, f64)> {

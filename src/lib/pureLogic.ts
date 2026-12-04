@@ -1,4 +1,13 @@
-import type { ActiveDownloadState, IslandSettings, LivePillStateId, MediaTrackState, SystemMetrics, TimerState } from '../types/island';
+import type {
+  ActiveDownloadState,
+  AudioState,
+  IslandSettings,
+  LivePillStateId,
+  MediaTrackState,
+  SystemControlsState,
+  SystemMetrics,
+  TimerState,
+} from '../types/island';
 
 // Exact QWERTY <-> ЙЦУКЕН keyboard layout maps
 const EN_TO_RU_MAP: Record<string, string> = {
@@ -322,14 +331,14 @@ export function computeIslandHitAndPull(params: {
   const insideBody =
     clientX >= rect.left - hitMargin &&
     clientX <= rect.right + hitMargin &&
-    clientY >= 0 &&
+    clientY >= -2 &&
     clientY <= rect.bottom + hitMargin;
 
   // Magnetic pull toward cursor from below (strongest on collapsed pill, subtle near bottom edge when expanded)
   const reachY = expanded ? 36 : 82;
   const reachX = expanded ? 28 : 74;
   const inHorizZone = clientX >= rect.left - reachX && clientX <= rect.right + reachX;
-  const inVertZone = clientY >= 0 && clientY <= rect.bottom + reachY;
+  const inVertZone = clientY >= -2 && clientY <= rect.bottom + reachY;
 
   if (!inHorizZone || !inVertZone || rect.width <= 0) {
     return {
@@ -376,6 +385,38 @@ export function shouldHoverOpenIsland(params: {
   );
 }
 
+export function shallowEqualMetrics(a: SystemMetrics, b: SystemMetrics): boolean {
+  return (
+    a.cpuPct === b.cpuPct &&
+    a.ramPct === b.ramPct &&
+    a.ramUsedGb === b.ramUsedGb &&
+    a.gpuPct === b.gpuPct &&
+    a.netDownMbps === b.netDownMbps &&
+    a.netUpKbps === b.netUpKbps &&
+    a.batteryPct === b.batteryPct &&
+    a.batteryStatus === b.batteryStatus &&
+    a.headphoneName === b.headphoneName &&
+    a.headphonePct === b.headphonePct &&
+    a.micInUse === b.micInUse &&
+    a.camInUse === b.camInUse
+  );
+}
+
+export function shallowEqualMedia(a: MediaTrackState, b: MediaTrackState): boolean {
+  return (
+    a.id === b.id &&
+    a.sourceApp === b.sourceApp &&
+    a.title === b.title &&
+    a.artist === b.artist &&
+    a.coverUrl === b.coverUrl &&
+    a.accentColor === b.accentColor &&
+    a.isPlaying === b.isPlaying &&
+    a.positionSec === b.positionSec &&
+    a.durationSec === b.durationSec &&
+    a.volume === b.volume
+  );
+}
+
 export function applySettingsPatch(
   current: IslandSettings,
   patch: Partial<IslandSettings>
@@ -391,3 +432,66 @@ export function applySettingsPatch(
     stt: patch.stt ? { ...current.stt, ...patch.stt } : current.stt,
   };
 }
+
+export function computePhysicalSelectionRect(
+  rect: { left: number; top: number; width: number; height: number },
+  origin: { x: number; y: number },
+  scale: number
+): { x: number; y: number; width: number; height: number } {
+  const safeScale = scale > 0 ? scale : 1;
+  return {
+    x: origin.x + Math.round(rect.left * safeScale),
+    y: origin.y + Math.round(rect.top * safeScale),
+    width: Math.max(4, Math.round(rect.width * safeScale)),
+    height: Math.max(4, Math.round(rect.height * safeScale)),
+  };
+}
+
+export function applyControlsOptimisticPatch(
+  current: SystemControlsState,
+  patch: Partial<SystemControlsState>
+): SystemControlsState {
+  const next: SystemControlsState = {
+    ...current,
+    ...patch,
+  };
+  if (patch.wifiEnabled === false) {
+    next.wifiSsid = '';
+    next.wifiNetworks = current.wifiNetworks.map((n) => ({ ...n, connected: false }));
+  }
+  if (patch.bluetoothEnabled === false) {
+    next.bluetoothDevices = current.bluetoothDevices.map((d) => ({ ...d, connected: false }));
+  }
+  return next;
+}
+
+export function applyAudioSessionPatch(
+  current: AudioState,
+  pid: number,
+  volume: number,
+  muted?: boolean
+): AudioState {
+  const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+  return {
+    ...current,
+    sessions: current.sessions.map((s) =>
+      s.pid === pid
+        ? {
+            ...s,
+            volume: clamped,
+            muted: muted !== undefined ? muted : s.muted,
+          }
+        : s
+    ),
+  };
+}
+
+export function formatUptimeLabel(uptimeSec: number): string {
+  const safe = Math.max(0, Math.floor(uptimeSec));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  if (hours > 0) return `${hours}ч ${mins}м`;
+  return `${mins}м`;
+}
+
+

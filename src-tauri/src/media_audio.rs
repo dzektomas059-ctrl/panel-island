@@ -952,6 +952,162 @@ pub fn send_smtc_command(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSessionInfo {
+    pub pid: u32,
+    pub name: String,
+    pub volume: u32,
+    pub muted: bool,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAudioSnapshot {
+    pub master_volume: u32,
+    pub muted: bool,
+    pub mic_muted: bool,
+    pub active_device_id: String,
+    pub devices: Vec<AudioDeviceInfo>,
+    pub sessions: Vec<AudioSessionInfo>,
+    pub input_devices: Vec<InputDeviceInfo>,
+    pub selected_input_id: String,
+}
+
+#[cfg(windows)]
+fn read_mmdevice_id_and_name(device: &windows::Win32::Media::Audio::IMMDevice) -> (String, String) {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+
+    let id = unsafe {
+        match device.GetId() {
+            Ok(pwstr) => {
+                let s = pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pwstr.0 as *const std::ffi::c_void));
+                s
+            }
+            Err(_) => String::new(),
+        }
+    };
+
+    let name = unsafe {
+        if let Ok(store) = device.OpenPropertyStore(STGM_READ) {
+            let store: IPropertyStore = store;
+            if let Ok(mut pv) = store.GetValue(&PKEY_Device_FriendlyName) {
+                let s = pv.to_string();
+                let _ = PropVariantClear(&mut pv);
+                if !s.trim().is_empty() {
+                    s
+                } else {
+                    "Аудиоустройство".to_string()
+                }
+            } else {
+                "Аудиоустройство".to_string()
+            }
+        } else {
+            "Аудиоустройство".to_string()
+        }
+    };
+
+    (id, name)
+}
+
+#[cfg(windows)]
+fn classify_render_kind(name: &str) -> String {
+    let low = name.to_lowercase();
+    if low.contains("headphone")
+        || low.contains("headset")
+        || low.contains("науш")
+        || low.contains("гарнитур")
+        || low.contains("airpods")
+        || low.contains("buds")
+        || low.contains("wh-")
+        || low.contains("sony")
+        || low.contains("hyperx")
+    {
+        "headphones".to_string()
+    } else if low.contains("hdmi")
+        || low.contains("displayport")
+        || low.contains("monitor")
+        || low.contains("nvidia high definition")
+        || low.contains("amd high definition")
+    {
+        "monitor".to_string()
+    } else {
+        "speakers".to_string()
+    }
+}
+
+#[cfg(windows)]
+fn process_name_for_pid(pid: u32) -> (String, String) {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let mut raw_exe = String::new();
+    unsafe {
+        if let Ok(hproc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut buf = [0u16; 260];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(
+                hproc,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok()
+                && len > 0
+            {
+                raw_exe = String::from_utf16_lossy(&buf[..len as usize]);
+            }
+            let _ = CloseHandle(hproc);
+        }
+    }
+
+    let friendly = friendly_source_app(&raw_exe);
+    let low = friendly.to_lowercase();
+    let icon = if low.contains("chrome")
+        || low.contains("edge")
+        || low.contains("brave")
+        || low.contains("firefox")
+        || low.contains("opera")
+    {
+        "globe"
+    } else if low.contains("telegram") {
+        "send"
+    } else if low.contains("discord") {
+        "headphones"
+    } else {
+        "music"
+    }
+    .to_string();
+
+    (friendly, icon)
+}
+
 #[cfg(windows)]
 pub fn get_master_volume_pct() -> Result<u32, String> {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -997,6 +1153,275 @@ pub fn set_master_volume_pct(pct: u32) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+pub fn set_master_mute(muted: bool) -> Result<(), String> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .map_err(|e| e.to_string())?;
+        let endpoint: IAudioEndpointVolume =
+            device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        endpoint
+            .SetMute(muted, std::ptr::null())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub fn set_mic_mute(muted: bool, device_id: Option<&str>) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let device = if let Some(id) = device_id.filter(|s| !s.trim().is_empty()) {
+            let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+            enumerator
+                .GetDevice(PCWSTR(wide.as_ptr()))
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications))
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))
+                .map_err(|e| e.to_string())?
+        } else {
+            enumerator
+                .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))
+                .map_err(|e| e.to_string())?
+        };
+        let endpoint: IAudioEndpointVolume =
+            device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        endpoint
+            .SetMute(muted, std::ptr::null())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub fn set_default_audio_endpoint(device_id: &str) -> Result<(), String> {
+    use windows::core::{GUID, HRESULT, PCWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+    #[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    unsafe trait IPolicyConfig: windows::core::IUnknown {
+        fn GetMixFormat(&self, wszdeviceid: PCWSTR, ppwaveformat: *mut *mut std::ffi::c_void) -> HRESULT;
+        fn GetDeviceFormat(&self, wszdeviceid: PCWSTR, bdefault: i32, ppwaveformat: *mut *mut std::ffi::c_void) -> HRESULT;
+        fn ResetDeviceFormat(&self, wszdeviceid: PCWSTR) -> HRESULT;
+        fn SetDeviceFormat(&self, wszdeviceid: PCWSTR, pwfex: *const std::ffi::c_void, pformat: *const std::ffi::c_void) -> HRESULT;
+        fn GetProcessingPeriod(&self, wszdeviceid: PCWSTR, bdefault: i32, p1: *mut i64, p2: *mut i64) -> HRESULT;
+        fn SetProcessingPeriod(&self, wszdeviceid: PCWSTR, p1: *const i64) -> HRESULT;
+        fn GetShareMode(&self, wszdeviceid: PCWSTR, pmode: *mut std::ffi::c_void) -> HRESULT;
+        fn SetShareMode(&self, wszdeviceid: PCWSTR, pmode: *const std::ffi::c_void) -> HRESULT;
+        fn GetPropertyValue(&self, wszdeviceid: PCWSTR, key: *const std::ffi::c_void, pv: *mut std::ffi::c_void) -> HRESULT;
+        fn SetPropertyValue(&self, wszdeviceid: PCWSTR, key: *const std::ffi::c_void, pv: *const std::ffi::c_void) -> HRESULT;
+        fn SetDefaultEndpoint(&self, wszdeviceid: PCWSTR, erole: u32) -> HRESULT;
+        fn SetEndpointVisibility(&self, wszdeviceid: PCWSTR, bvisible: i32) -> HRESULT;
+    }
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let policy: IPolicyConfig = CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
+            .map_err(|e| e.to_string())?;
+        let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+        let pcw = PCWSTR(wide.as_ptr());
+        policy.SetDefaultEndpoint(pcw, 0).ok().map_err(|e| e.to_string())?;
+        policy.SetDefaultEndpoint(pcw, 1).ok().map_err(|e| e.to_string())?;
+        policy.SetDefaultEndpoint(pcw, 2).ok().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn set_audio_session_volume(pid: u32, volume_pct: u32, muted: Option<bool>) -> Result<(), String> {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::{
+        eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+        ISimpleAudioVolume, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .map_err(|e| e.to_string())?;
+        let mgr: IAudioSessionManager2 =
+            device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        let sess_enum = mgr.GetSessionEnumerator().map_err(|e| e.to_string())?;
+        let count = sess_enum.GetCount().unwrap_or(0);
+        let level = (volume_pct.min(100) as f32) / 100.0;
+
+        for i in 0..count {
+            if let Ok(ctrl) = sess_enum.GetSession(i) {
+                if let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() {
+                    if ctrl2.GetProcessId().ok() == Some(pid) {
+                        if let Ok(simple) = ctrl.cast::<ISimpleAudioVolume>() {
+                            let _ = simple.SetMasterVolume(level, std::ptr::null());
+                            if let Some(m) = muted {
+                                let _ = simple.SetMute(m, std::ptr::null());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn read_live_audio_snapshot() -> LiveAudioSnapshot {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateExpired,
+        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+        MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    let mut snapshot = LiveAudioSnapshot {
+        master_volume: 62,
+        muted: false,
+        mic_muted: false,
+        active_device_id: String::new(),
+        devices: Vec::new(),
+        sessions: Vec::new(),
+        input_devices: Vec::new(),
+        selected_input_id: String::new(),
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return snapshot;
+        };
+
+        if let Ok(def_out) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+            let (def_id, _) = read_mmdevice_id_and_name(&def_out);
+            snapshot.active_device_id = def_id;
+            if let Ok(ep) = def_out.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                if let Ok(s) = ep.GetMasterVolumeLevelScalar() {
+                    snapshot.master_volume = (s * 100.0).round() as u32;
+                }
+                if let Ok(m) = ep.GetMute() {
+                    snapshot.muted = m.as_bool();
+                }
+            }
+
+            if let Ok(mgr) = def_out.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+                if let Ok(sess_enum) = mgr.GetSessionEnumerator() {
+                    let count = sess_enum.GetCount().unwrap_or(0).min(24);
+                    let mut seen_pids = std::collections::HashSet::new();
+                    for i in 0..count {
+                        if let Ok(ctrl) = sess_enum.GetSession(i) {
+                            if ctrl.GetState().ok() == Some(AudioSessionStateExpired) {
+                                continue;
+                            }
+                            if let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() {
+                                let pid = ctrl2.GetProcessId().unwrap_or(0);
+                                if pid == 0 || !seen_pids.insert(pid) {
+                                    continue;
+                                }
+                                if let Ok(simple) = ctrl.cast::<ISimpleAudioVolume>() {
+                                    let vol = simple
+                                        .GetMasterVolume()
+                                        .map(|v| (v * 100.0).round() as u32)
+                                        .unwrap_or(100);
+                                    let muted = simple
+                                        .GetMute()
+                                        .map(|b| b.as_bool())
+                                        .unwrap_or(false);
+                                    let (name, icon) = process_name_for_pid(pid);
+                                    snapshot.sessions.push(AudioSessionInfo {
+                                        pid,
+                                        name,
+                                        volume: vol,
+                                        muted,
+                                        icon,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(col) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+            let count = col.GetCount().unwrap_or(0);
+            for i in 0..count {
+                if let Ok(dev) = col.Item(i) {
+                    let (id, name) = read_mmdevice_id_and_name(&dev);
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let is_def = id == snapshot.active_device_id;
+                    let kind = classify_render_kind(&name);
+                    snapshot.devices.push(AudioDeviceInfo {
+                        id,
+                        name,
+                        kind,
+                        is_default: is_def,
+                    });
+                }
+            }
+        }
+
+        if let Ok(def_in) = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eCommunications)
+            .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))
+        {
+            let (def_in_id, _) = read_mmdevice_id_and_name(&def_in);
+            snapshot.selected_input_id = def_in_id;
+            if let Ok(ep) = def_in.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                if let Ok(m) = ep.GetMute() {
+                    snapshot.mic_muted = m.as_bool();
+                }
+            }
+        }
+
+        if let Ok(col_in) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+            let count = col_in.GetCount().unwrap_or(0);
+            for i in 0..count {
+                if let Ok(dev) = col_in.Item(i) {
+                    let (id, name) = read_mmdevice_id_and_name(&dev);
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let is_def = id == snapshot.selected_input_id;
+                    snapshot.input_devices.push(InputDeviceInfo {
+                        id,
+                        name,
+                        is_default: is_def,
+                    });
+                }
+            }
+        }
+    }
+
+    snapshot
+}
+
 #[cfg(not(windows))]
 pub fn get_master_volume_pct() -> Result<u32, String> {
     Ok(62)
@@ -1005,3 +1430,33 @@ pub fn get_master_volume_pct() -> Result<u32, String> {
 pub fn set_master_volume_pct(_pct: u32) -> Result<(), String> {
     Ok(())
 }
+#[cfg(not(windows))]
+pub fn set_master_mute(_muted: bool) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn set_mic_mute(_muted: bool, _device_id: Option<&str>) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn set_default_audio_endpoint(_device_id: &str) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn set_audio_session_volume(_pid: u32, _volume_pct: u32, _muted: Option<bool>) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn read_live_audio_snapshot() -> LiveAudioSnapshot {
+    LiveAudioSnapshot {
+        master_volume: 62,
+        muted: false,
+        mic_muted: false,
+        active_device_id: "dev-speakers".into(),
+        devices: vec![],
+        sessions: vec![],
+        input_devices: vec![],
+        selected_input_id: "mic-1".into(),
+    }
+}
+

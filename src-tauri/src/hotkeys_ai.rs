@@ -26,8 +26,10 @@ pub fn delete_keyring_secret(scope: &str) -> Result<(), String> {
 pub fn launch_windows_target(target: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
             .args(["/C", "start", "", target])
+            .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| e.to_string())?;
     }

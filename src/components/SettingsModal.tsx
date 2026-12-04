@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Rocket,
   ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   AiProviderId,
@@ -173,6 +174,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ignoredAppInput, setIgnoredAppInput] = useState('');
   const [updateResult, setUpdateResult] = useState<{ latestTag?: string; htmlUrl?: string; body?: string; error?: string } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [hotkeyStatuses, setHotkeyStatuses] = useState<Array<{ id: string; keys: string; ok: boolean; error?: string }>>([]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    bridge.getHotkeyStatuses().then(setHotkeyStatuses).catch(() => {});
+    let unlisten: (() => void) | null = null;
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<Array<{ id: string; keys: string; ok: boolean; error?: string }>>('island://hotkey-status', (ev) => {
+          if (Array.isArray(ev.payload)) setHotkeyStatuses(ev.payload);
+        })
+      )
+      .then((u) => {
+        unlisten = u;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   const handleTestAi = async () => {
     setTestingAi(true);
@@ -192,7 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       className={
         embeddedWindow
           ? 'w-screen h-screen bg-transparent p-2 flex items-center justify-center'
-          : 'fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4'
+          : 'fixed inset-0 z-[60] bg-black/65 flex items-center justify-center p-4'
       }
       onClick={embeddedWindow ? undefined : onClose}
     >
@@ -559,9 +580,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
                 {settings.hotkeys.map((hk) => {
                   const isRec = recordingHotkeyId === hk.id;
+                  const status = hotkeyStatuses.find((s) => s.id === hk.id);
+                  const failed = status && !status.ok;
                   return (
                     <div key={hk.id} className="p-3.5 flex items-center justify-between gap-3">
-                      <span className="text-[13px]">{hk.action}</span>
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="text-[13px]">{hk.action}</span>
+                        {failed && (
+                          <span
+                            title={status.error || 'Комбинация занята другим приложением Windows'}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F5A623]/15 text-[#F5A623] text-[11px]"
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Занято
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onKeyDown={(e) => {
@@ -583,10 +617,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         }}
                         onClick={() => setRecordingHotkeyId(isRec ? null : hk.id)}
-                        className={`px-3 py-1.5 rounded-xl font-mono text-[12px] cursor-pointer border ${
+                        className={`px-3 py-1.5 rounded-xl font-mono text-[12px] cursor-pointer border shrink-0 ${
                           isRec
                             ? 'bg-[#6E87FF]/20 border-[#6E87FF] text-[#F2F5FB]'
-                            : 'bg-[#0B0D12] border-white/10 text-[#CBD5E1]'
+                            : failed
+                              ? 'bg-[#0B0D12] border-[#F5A623]/50 text-[#F5A623]'
+                              : 'bg-[#0B0D12] border-white/10 text-[#CBD5E1]'
                         }`}
                       >
                         {isRec ? 'Нажмите сочетание...' : hk.keys}

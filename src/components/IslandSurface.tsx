@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import type { CharacterReaction } from '../types/island';
 
 export interface IslandSurfaceProps {
   expanded: boolean;
+  hidden?: boolean;
   collapsedWidth: number;
   collapsedHeight: number;
   expandedWidth: number;
@@ -17,26 +18,37 @@ export interface IslandSurfaceProps {
   reaction: CharacterReaction;
   pullTargetRef: React.MutableRefObject<{ active: boolean; strength: number; localX: number }>;
   bodyHitRef: React.RefObject<HTMLDivElement | null>;
+  onAnimatingChange?: (animating: boolean) => void;
   collapsedContent: React.ReactNode;
   expandedContent: React.ReactNode;
 }
 
 const COLLAPSED_EAR = 14;
 const EXPANDED_EAR = 16;
-const BOTTOM_BLEED = 26;
+const CANVAS_PAD_X = 48;
+const CANVAS_PAD_BOTTOM = 44;
 const WAVE_STEPS = 56;
+const GARLAND_COLORS = ['#EF4444', '#F5A623', '#22C55E', '#6E87FF', '#EC4899'];
 
 interface SpringVal {
   value: number;
   velocity: number;
 }
 
-function stepSpring(s: SpringVal, target: number, stiffness: number, damping: number, dt: number): boolean {
+function stepSpring(
+  s: SpringVal,
+  target: number,
+  stiffness: number,
+  damping: number,
+  dt: number,
+  posEps = 0.06,
+  velEps = 0.22
+): boolean {
   const force = (target - s.value) * stiffness;
   const accel = force - s.velocity * damping;
   s.velocity += accel * dt;
   s.value += s.velocity * dt;
-  const settled = Math.abs(target - s.value) < 0.08 && Math.abs(s.velocity) < 0.25;
+  const settled = Math.abs(target - s.value) < posEps && Math.abs(s.velocity) < velEps;
   if (settled) {
     s.value = target;
     s.velocity = 0;
@@ -44,7 +56,8 @@ function stepSpring(s: SpringVal, target: number, stiffness: number, damping: nu
   return !settled;
 }
 
-function buildIslandPaths(params: {
+function computeBottomPoints(params: {
+  centerX: number;
   w: number;
   h: number;
   r: number;
@@ -55,19 +68,21 @@ function buildIslandPaths(params: {
   liquidEdgeEnabled: boolean;
   phase: number;
   sleepSag: number;
-}): { bodyPath: string; bottomRimPath: string; bottomPoints: Array<{ x: number; y: number }> } {
-  const { w, h, r, ear, pullStrength, pullX, isPlaying, liquidEdgeEnabled, phase, sleepSag } = params;
+}) {
+  const { centerX, w, h, r, ear, pullStrength, pullX, isPlaying, liquidEdgeEnabled, phase, sleepSag } = params;
   const clampedR = Math.min(r, w * 0.42, h * 0.48);
-  const totalW = w + ear * 2;
-  const xLeftWall = ear;
-  const xRightWall = ear + w;
+  const xLeftWall = centerX - w / 2;
+  const xRightWall = centerX + w / 2;
+  const xOuterLeft = xLeftWall - ear;
+  const xOuterRight = xRightWall + ear;
   const xBotStart = xLeftWall + clampedR;
   const xBotEnd = xRightWall - clampedR;
   const span = Math.max(8, xBotEnd - xBotStart);
   const pullAmp = w < 480 ? 13 : 9;
   const sigma = w < 420 ? 34 : w < 600 ? 44 : 56;
+  const pullCanvasX = xOuterLeft + pullX;
 
-  const bottomPoints: Array<{ x: number; y: number }> = [];
+  const bottomPoints = new Float64Array((WAVE_STEPS + 1) * 2);
   for (let i = 0; i <= WAVE_STEPS; i++) {
     const t = i / WAVE_STEPS;
     const x = xBotStart + t * span;
@@ -83,7 +98,7 @@ function buildIslandPaths(params: {
         dy += waveEnv * (3.0 + Math.sin(phase * 1.25 + t * 8) * 1.25 + harmonic * 2.8);
       }
       if (pullStrength > 0.005) {
-        const dist = x - pullX;
+        const dist = x - pullCanvasX;
         const bell = Math.exp(-(dist * dist) / (2 * sigma * sigma));
         dy += pullAmp * pullStrength * env * bell;
       }
@@ -92,58 +107,101 @@ function buildIslandPaths(params: {
       }
     }
 
-    bottomPoints.push({ x, y: h + dy });
+    bottomPoints[i * 2] = x;
+    bottomPoints[i * 2 + 1] = h + dy;
   }
-
-  // Smooth corner control ratio (squircle-like curve)
-  const k = 0.45;
-  const earStartCurveX = ear * 0.56;
-  const earEndCurveY = ear * 0.44;
-
-  const bodyParts: string[] = [
-    `M 0 0`,
-    `C ${earStartCurveX.toFixed(2)} 0, ${xLeftWall.toFixed(2)} ${earEndCurveY.toFixed(2)}, ${xLeftWall.toFixed(2)} ${ear.toFixed(2)}`,
-    `L ${xLeftWall.toFixed(2)} ${(h - clampedR).toFixed(2)}`,
-    `C ${xLeftWall.toFixed(2)} ${(h - clampedR * k).toFixed(2)}, ${(xBotStart - clampedR * k).toFixed(2)} ${h.toFixed(2)}, ${bottomPoints[0].x.toFixed(2)} ${bottomPoints[0].y.toFixed(2)}`,
-  ];
-
-  for (let i = 1; i < bottomPoints.length; i++) {
-    const pt = bottomPoints[i];
-    bodyParts.push(`L ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`);
-  }
-
-  const lastPt = bottomPoints[bottomPoints.length - 1];
-  bodyParts.push(
-    `C ${(xBotEnd + clampedR * k).toFixed(2)} ${h.toFixed(2)}, ${xRightWall.toFixed(2)} ${(h - clampedR * k).toFixed(2)}, ${xRightWall.toFixed(2)} ${(h - clampedR).toFixed(2)}`,
-    `L ${xRightWall.toFixed(2)} ${ear.toFixed(2)}`,
-    `C ${xRightWall.toFixed(2)} ${earEndCurveY.toFixed(2)}, ${(totalW - earStartCurveX).toFixed(2)} 0, ${totalW.toFixed(2)} 0`,
-    `Z`
-  );
-
-  // Separate bottom+side rim path so top bezel y=0 has no border line
-  const rimParts: string[] = [
-    `M ${xLeftWall.toFixed(2)} ${Math.max(ear, h - clampedR - 8).toFixed(2)}`,
-    `L ${xLeftWall.toFixed(2)} ${(h - clampedR).toFixed(2)}`,
-    `C ${xLeftWall.toFixed(2)} ${(h - clampedR * k).toFixed(2)}, ${(xBotStart - clampedR * k).toFixed(2)} ${h.toFixed(2)}, ${lastPt ? bottomPoints[0].x.toFixed(2) : xBotStart.toFixed(2)} ${bottomPoints[0].y.toFixed(2)}`,
-  ];
-  for (let i = 1; i < bottomPoints.length; i++) {
-    const pt = bottomPoints[i];
-    rimParts.push(`L ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`);
-  }
-  rimParts.push(
-    `C ${(xBotEnd + clampedR * k).toFixed(2)} ${h.toFixed(2)}, ${xRightWall.toFixed(2)} ${(h - clampedR * k).toFixed(2)}, ${xRightWall.toFixed(2)} ${(h - clampedR).toFixed(2)}`,
-    `L ${xRightWall.toFixed(2)} ${Math.max(ear, h - clampedR - 8).toFixed(2)}`
-  );
 
   return {
-    bodyPath: bodyParts.join(' '),
-    bottomRimPath: rimParts.join(' '),
+    clampedR,
+    xOuterLeft,
+    xLeftWall,
+    xRightWall,
+    xOuterRight,
+    xBotStart,
+    xBotEnd,
     bottomPoints,
   };
 }
 
-export const IslandSurface: React.FC<IslandSurfaceProps> = ({
+function traceBodyPath(
+  ctx: CanvasRenderingContext2D,
+  geo: ReturnType<typeof computeBottomPoints>,
+  h: number,
+  ear: number
+): void {
+  const { clampedR, xOuterLeft, xLeftWall, xRightWall, xOuterRight, xBotStart, xBotEnd, bottomPoints } = geo;
+  const k = 0.45;
+  const earStartCurveX = ear * 0.56;
+  const earEndCurveY = ear * 0.44;
+
+  ctx.beginPath();
+  ctx.moveTo(xOuterLeft, 0);
+  ctx.bezierCurveTo(xOuterLeft + earStartCurveX, 0, xLeftWall, earEndCurveY, xLeftWall, ear);
+  ctx.lineTo(xLeftWall, h - clampedR);
+  ctx.bezierCurveTo(
+    xLeftWall,
+    h - clampedR * k,
+    xBotStart - clampedR * k,
+    h,
+    bottomPoints[0],
+    bottomPoints[1]
+  );
+
+  for (let i = 1; i <= WAVE_STEPS; i++) {
+    ctx.lineTo(bottomPoints[i * 2], bottomPoints[i * 2 + 1]);
+  }
+
+  ctx.bezierCurveTo(
+    xBotEnd + clampedR * k,
+    h,
+    xRightWall,
+    h - clampedR * k,
+    xRightWall,
+    h - clampedR
+  );
+  ctx.lineTo(xRightWall, ear);
+  ctx.bezierCurveTo(xRightWall, earEndCurveY, xOuterRight - earStartCurveX, 0, xOuterRight, 0);
+  ctx.closePath();
+}
+
+function traceBottomRimPath(
+  ctx: CanvasRenderingContext2D,
+  geo: ReturnType<typeof computeBottomPoints>,
+  h: number,
+  ear: number
+): void {
+  const { clampedR, xLeftWall, xRightWall, xBotStart, xBotEnd, bottomPoints } = geo;
+  const k = 0.45;
+  const wallTopY = Math.max(ear, h - clampedR - 8);
+
+  ctx.beginPath();
+  ctx.moveTo(xLeftWall, wallTopY);
+  ctx.lineTo(xLeftWall, h - clampedR);
+  ctx.bezierCurveTo(
+    xLeftWall,
+    h - clampedR * k,
+    xBotStart - clampedR * k,
+    h,
+    bottomPoints[0],
+    bottomPoints[1]
+  );
+  for (let i = 1; i <= WAVE_STEPS; i++) {
+    ctx.lineTo(bottomPoints[i * 2], bottomPoints[i * 2 + 1]);
+  }
+  ctx.bezierCurveTo(
+    xBotEnd + clampedR * k,
+    h,
+    xRightWall,
+    h - clampedR * k,
+    xRightWall,
+    h - clampedR
+  );
+  ctx.lineTo(xRightWall, wallTopY);
+}
+
+const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
   expanded,
+  hidden = false,
   collapsedWidth,
   collapsedHeight,
   expandedWidth,
@@ -158,32 +216,44 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
   reaction,
   pullTargetRef,
   bodyHitRef,
+  onAnimatingChange,
   collapsedContent,
   expandedContent,
 }) => {
-  const initialW = expanded ? expandedWidth : collapsedWidth;
-  const initialH = expanded ? expandedHeight : collapsedHeight;
-  const initialR = expanded ? 28 : Math.min(22, collapsedHeight / 2);
-  const initialEar = expanded ? EXPANDED_EAR : COLLAPSED_EAR;
+  const stageW = Math.max(expandedWidth, collapsedWidth);
+  const stageH = Math.max(expandedHeight, collapsedHeight);
+  const canvasLogicalW = stageW + EXPANDED_EAR * 2 + CANVAS_PAD_X * 2;
+  const canvasLogicalH = stageH + CANVAS_PAD_BOTTOM;
+
+  const targetW = expanded ? expandedWidth : collapsedWidth;
+  const targetH = expanded ? expandedHeight : collapsedHeight;
+  const targetR = expanded ? 28 : Math.min(22, collapsedHeight / 2);
 
   const springRef = useRef({
-    w: { value: initialW, velocity: 0 } as SpringVal,
-    h: { value: initialH, velocity: 0 } as SpringVal,
-    r: { value: initialR, velocity: 0 } as SpringVal,
-    ear: { value: initialEar, velocity: 0 } as SpringVal,
+    w: { value: targetW, velocity: 0 } as SpringVal,
+    h: { value: targetH, velocity: 0 } as SpringVal,
+    r: { value: targetR, velocity: 0 } as SpringVal,
+    ear: { value: expanded ? EXPANDED_EAR : COLLAPSED_EAR, velocity: 0 } as SpringVal,
     morph: { value: expanded ? 1 : 0, velocity: 0 } as SpringVal,
+    vis: { value: hidden ? 0 : 1, velocity: 0 } as SpringVal,
     pullStrength: { value: 0, velocity: 0 } as SpringVal,
-    pullX: { value: initialW / 2 + initialEar, velocity: 0 } as SpringVal,
+    pullX: { value: targetW / 2 + (expanded ? EXPANDED_EAR : COLLAPSED_EAR), velocity: 0 } as SpringVal,
     phase: 0,
     dropTimer: 0,
   });
 
   const targetRef = useRef({
     expanded,
+    hidden,
     collapsedWidth,
     collapsedHeight,
     expandedWidth,
     expandedHeight,
+    stageW,
+    stageH,
+    canvasLogicalW,
+    canvasLogicalH,
+    scalePct,
     isPlaying,
     isRainy,
     liquidEdgeEnabled,
@@ -194,10 +264,16 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
   });
   targetRef.current = {
     expanded,
+    hidden,
     collapsedWidth,
     collapsedHeight,
     expandedWidth,
     expandedHeight,
+    stageW,
+    stageH,
+    canvasLogicalW,
+    canvasLogicalH,
+    scalePct,
     isPlaying,
     isRainy,
     liquidEdgeEnabled,
@@ -207,20 +283,15 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
     isLightTheme,
   };
 
-  // DOM refs for 60fps imperative updates without re-rendering React tree on every animation frame
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const bodyPathRef = useRef<SVGPathElement | null>(null);
-  const glowPathRef = useRef<SVGPathElement | null>(null);
-  const rimPathRef = useRef<SVGPathElement | null>(null);
-  const dropCircleRef = useRef<SVGCircleElement | null>(null);
-  const garlandGroupRef = useRef<SVGGElement | null>(null);
+  const onAnimatingChangeRef = useRef(onAnimatingChange);
+  onAnimatingChangeRef.current = onAnimatingChange;
+  const wasAnimatingRef = useRef(false);
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const clipRef = useRef<HTMLDivElement | null>(null);
   const collapsedLayerRef = useRef<HTMLDivElement | null>(null);
   const expandedLayerRef = useRef<HTMLDivElement | null>(null);
-
-  const [renderExpandedLayer, setRenderExpandedLayer] = useState(expanded);
-  const [renderCollapsedLayer, setRenderCollapsedLayer] = useState(!expanded);
-  const renderFlagsRef = useRef({ exp: expanded, col: !expanded });
 
   const wakeLoopRef = useRef<() => void>(() => {});
 
@@ -239,23 +310,32 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
       const tR = cfg.expanded ? 28 : Math.min(22, cfg.collapsedHeight / 2);
       const tEar = cfg.expanded ? EXPANDED_EAR : COLLAPSED_EAR;
       const tMorph = cfg.expanded ? 1 : 0;
+      const tVis = cfg.hidden ? 0 : 1;
 
-      // Damped springs: crisp ~320-350ms morph with organic settle
-      const movingW = stepSpring(st.w, tW, 380, 34, dt);
-      const movingH = stepSpring(st.h, tH, 380, 34, dt);
-      const movingR = stepSpring(st.r, tR, 380, 34, dt);
-      const movingEar = stepSpring(st.ear, tEar, 380, 34, dt);
-      const movingMorph = stepSpring(st.morph, tMorph, 390, 35, dt);
+      const movingW = stepSpring(st.w, tW, 400, 34, dt);
+      const movingH = stepSpring(st.h, tH, 400, 34, dt);
+      const movingR = stepSpring(st.r, tR, 400, 34, dt);
+      const movingEar = stepSpring(st.ear, tEar, 400, 34, dt);
+      const movingMorph = stepSpring(st.morph, tMorph, 410, 35, dt, 0.003, 0.015);
+      const movingVis = stepSpring(st.vis, tVis, 520, 38, dt, 0.004, 0.02);
 
-      const targetPull = pullTarget.active ? pullTarget.strength : 0;
-      const movingPull = stepSpring(st.pullStrength, targetPull, 260, 24, dt);
+      const targetPull = cfg.hidden ? 0 : pullTarget.active ? pullTarget.strength : 0;
+      const movingPull = stepSpring(st.pullStrength, targetPull, 280, 24, dt, 0.005, 0.02);
       const targetPullX = pullTarget.active ? pullTarget.localX : st.w.value / 2 + st.ear.value;
-      const movingPullX = stepSpring(st.pullX, targetPullX, 320, 26, dt);
+      const movingPullX = stepSpring(st.pullX, targetPullX, 340, 26, dt);
 
-      if (cfg.isPlaying && cfg.liquidEdgeEnabled) {
-        st.phase += dt * 4.8;
-      } else if (cfg.holidayGarland) {
-        st.phase += dt * 2.4;
+      const isAnimating = movingW || movingH || movingR || movingEar || movingMorph || movingVis;
+      if (isAnimating !== wasAnimatingRef.current) {
+        wasAnimatingRef.current = isAnimating;
+        onAnimatingChangeRef.current?.(isAnimating);
+      }
+
+      if (!cfg.hidden) {
+        if (cfg.isPlaying && cfg.liquidEdgeEnabled) {
+          st.phase += dt * 4.8;
+        } else if (cfg.holidayGarland) {
+          st.phase += dt * 2.4;
+        }
       }
 
       const curW = Math.max(120, st.w.value);
@@ -263,135 +343,156 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
       const curR = Math.max(10, st.r.value);
       const curEar = Math.max(8, st.ear.value);
       const m = Math.max(0, Math.min(1, st.morph.value));
+      const vis = Math.max(0, Math.min(1, st.vis.value));
 
-      // Toggle mount flags smoothly around thresholds so closed state has zero extra mounted heavy panels
-      const wantExp = cfg.expanded || m > 0.03;
-      const wantCol = !cfg.expanded || m < 0.72;
-      if (wantExp !== renderFlagsRef.current.exp) {
-        renderFlagsRef.current.exp = wantExp;
-        setRenderExpandedLayer(wantExp);
-      }
-      if (wantCol !== renderFlagsRef.current.col) {
-        renderFlagsRef.current.col = wantCol;
-        setRenderCollapsedLayer(wantCol);
+      // GPU-composited show/hide slide + scale + opacity
+      if (shellRef.current) {
+        const hideY = -(1 - vis) * 34;
+        const hideScale = 0.94 + 0.06 * vis;
+        const totalScale = (cfg.scalePct / 100) * hideScale;
+        shellRef.current.style.transform = `translate3d(0px, ${hideY.toFixed(2)}px, 0px) scale(${totalScale.toFixed(4)})`;
+        shellRef.current.style.opacity = vis.toFixed(3);
+        shellRef.current.style.visibility = cfg.hidden && vis < 0.01 ? 'hidden' : 'visible';
       }
 
-      // Hit box dimensions (strictly visible body rect)
-      if (bodyHitRef.current) {
-        bodyHitRef.current.style.width = `${curW.toFixed(2)}px`;
-        bodyHitRef.current.style.height = `${curH.toFixed(2)}px`;
-      }
+      // GPU compositor clip-path (never mutates child width/height!)
       if (clipRef.current) {
-        clipRef.current.style.borderBottomLeftRadius = `${curR.toFixed(2)}px`;
-        clipRef.current.style.borderBottomRightRadius = `${curR.toFixed(2)}px`;
+        const insetX = Math.max(0, (cfg.stageW - curW) / 2);
+        const insetBottom = Math.max(0, cfg.stageH - curH);
+        clipRef.current.style.clipPath = `inset(0px ${insetX.toFixed(2)}px ${insetBottom.toFixed(2)}px ${insetX.toFixed(2)}px round 0px 0px ${curR.toFixed(2)}px ${curR.toFixed(2)}px)`;
       }
 
-      // Smooth content cross-fade + micro-scale inside clipped shell
+      // GPU cross-fade for pre-mounted collapsed & expanded layers
       if (collapsedLayerRef.current) {
         const colOp = Math.max(0, Math.min(1, 1 - m / 0.34));
+        const colScale = 1 - (1 - colOp) * 0.05;
         collapsedLayerRef.current.style.opacity = colOp.toFixed(3);
-        collapsedLayerRef.current.style.pointerEvents = !cfg.expanded && colOp > 0.4 ? 'auto' : 'none';
+        collapsedLayerRef.current.style.transform = `translate3d(0px, ${(-(1 - colOp) * 4).toFixed(2)}px, 0px) scale(${colScale.toFixed(4)})`;
+        collapsedLayerRef.current.style.visibility = !cfg.hidden && colOp > 0.01 ? 'visible' : 'hidden';
+        collapsedLayerRef.current.style.pointerEvents = !cfg.expanded && !cfg.hidden && colOp > 0.05 ? 'auto' : 'none';
       }
       if (expandedLayerRef.current) {
         const expOp = Math.max(0, Math.min(1, (m - 0.14) / 0.65));
+        const expScale = 0.965 + 0.035 * expOp;
+        const expY = -(1 - expOp) * 8;
         expandedLayerRef.current.style.opacity = expOp.toFixed(3);
-        expandedLayerRef.current.style.pointerEvents = cfg.expanded && expOp > 0.35 ? 'auto' : 'none';
+        expandedLayerRef.current.style.transform = `translate3d(0px, ${expY.toFixed(2)}px, 0px) scale(${expScale.toFixed(4)})`;
+        expandedLayerRef.current.style.visibility = !cfg.hidden && expOp > 0.01 ? 'visible' : 'hidden';
+        expandedLayerRef.current.style.pointerEvents = cfg.expanded && !cfg.hidden && expOp > 0.05 ? 'auto' : 'none';
       }
 
-      // Build unified SVG silhouette paths
-      const sleepSag = !cfg.expanded && cfg.reaction === 'sleep' ? 2.2 : 0;
-      const { bodyPath, bottomRimPath, bottomPoints } = buildIslandPaths({
-        w: curW,
-        h: curH,
-        r: curR,
-        ear: curEar,
-        pullStrength: st.pullStrength.value,
-        pullX: st.pullX.value,
-        isPlaying: cfg.isPlaying,
-        liquidEdgeEnabled: cfg.liquidEdgeEnabled,
-        phase: st.phase,
-        sleepSag,
-      });
-
-      const svgW = curW + curEar * 2;
-      const svgH = curH + BOTTOM_BLEED;
-      if (svgRef.current) {
-        svgRef.current.setAttribute('width', svgW.toFixed(1));
-        svgRef.current.setAttribute('height', svgH.toFixed(1));
-        svgRef.current.setAttribute('viewBox', `0 0 ${svgW.toFixed(1)} ${svgH.toFixed(1)}`);
-        svgRef.current.style.left = `${(-curEar).toFixed(2)}px`;
-      }
-      if (bodyPathRef.current) {
-        bodyPathRef.current.setAttribute('d', bodyPath);
-      }
-      if (rimPathRef.current) {
-        rimPathRef.current.setAttribute('d', bottomRimPath);
-      }
-      if (glowPathRef.current) {
-        if (cfg.isPlaying && cfg.liquidEdgeEnabled) {
-          glowPathRef.current.setAttribute('d', bottomRimPath);
-          glowPathRef.current.style.opacity = '0.28';
-        } else {
-          glowPathRef.current.style.opacity = '0';
-        }
-      }
-
-      // Rain micro-droplet detaching from bottom contour when collapsed & rainy
-      if (dropCircleRef.current) {
-        if (cfg.isRainy && !cfg.expanded && cfg.liquidEdgeEnabled) {
-          st.dropTimer += dt * 60;
-          const mod = st.dropTimer % 180;
-          if (mod > 120) {
-            const p = (mod - 120) / 60;
-            const dropX = curEar + curW * 0.68;
-            const dropY = curH + 1 + p * 15;
-            dropCircleRef.current.setAttribute('cx', dropX.toFixed(1));
-            dropCircleRef.current.setAttribute('cy', dropY.toFixed(1));
-            dropCircleRef.current.setAttribute('r', (2.0 * (1 - p * 0.3)).toFixed(2));
-            dropCircleRef.current.style.opacity = ((1 - p) * 0.85).toFixed(2);
-          } else {
-            dropCircleRef.current.style.opacity = '0';
+      // Clean 1:1 silhouette drawing on fixed-size Canvas (exact original obsidian fill + rim, NO muddy shadow rings)
+      const canvas = canvasRef.current;
+      if (canvas && (vis > 0.005 || !cfg.hidden)) {
+        const ctx = canvas.getContext('2d', { alpha: true });
+        if (ctx) {
+          const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+          const targetPixelW = Math.round(cfg.canvasLogicalW * dpr);
+          const targetPixelH = Math.round(cfg.canvasLogicalH * dpr);
+          if (canvas.width !== targetPixelW || canvas.height !== targetPixelH) {
+            canvas.width = targetPixelW;
+            canvas.height = targetPixelH;
           }
-        } else {
-          dropCircleRef.current.style.opacity = '0';
-        }
-      }
 
-      // Holiday garland bulbs along bottom contour
-      if (garlandGroupRef.current) {
-        if (cfg.holidayGarland && bottomPoints.length > 0) {
-          const bulbs = garlandGroupRef.current.children;
-          const colors = ['#EF4444', '#F5A623', '#22C55E', '#6E87FF', '#EC4899'];
-          for (let i = 0; i < bulbs.length; i++) {
-            const ptIdx = Math.min(
-              bottomPoints.length - 1,
-              Math.round(((i + 0.5) / bulbs.length) * (bottomPoints.length - 1))
-            );
-            const pt = bottomPoints[ptIdx];
-            const pulse = 0.55 + 0.45 * Math.sin(st.phase * 1.8 + i * 1.1);
-            const circle = bulbs[i] as SVGCircleElement;
-            circle.setAttribute('cx', pt.x.toFixed(1));
-            circle.setAttribute('cy', (pt.y + 1).toFixed(1));
-            circle.setAttribute('fill', colors[i % colors.length]);
-            circle.style.opacity = pulse.toFixed(2);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, cfg.canvasLogicalW, cfg.canvasLogicalH);
+
+          const centerX = cfg.canvasLogicalW / 2;
+          const sleepSag = !cfg.expanded && cfg.reaction === 'sleep' ? 2.2 : 0;
+          const geo = computeBottomPoints({
+            centerX,
+            w: curW,
+            h: curH,
+            r: curR,
+            ear: curEar,
+            pullStrength: st.pullStrength.value,
+            pullX: st.pullX.value,
+            isPlaying: cfg.isPlaying,
+            liquidEdgeEnabled: cfg.liquidEdgeEnabled,
+            phase: st.phase,
+            sleepSag,
+          });
+
+          // Exact original fill
+          traceBodyPath(ctx, geo, curH, curEar);
+          ctx.fillStyle = cfg.isLightTheme ? 'rgba(246, 247, 251, 0.97)' : 'rgba(8, 9, 12, 0.98)';
+          ctx.fill();
+
+          // Exact original music glow along bottom edge
+          if (cfg.isPlaying && cfg.liquidEdgeEnabled) {
+            traceBottomRimPath(ctx, geo, curH, curEar);
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = cfg.accentColor || '#E11D64';
+            ctx.globalAlpha = 0.28;
+            ctx.lineWidth = 4.5;
+            ctx.stroke();
+            ctx.restore();
           }
-          garlandGroupRef.current.style.opacity = '1';
-        } else {
-          garlandGroupRef.current.style.opacity = '0';
+
+          // Exact original bottom + side rim stroke (no border at top bezel y=0)
+          traceBottomRimPath(ctx, geo, curH, curEar);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle =
+            cfg.isPlaying && cfg.liquidEdgeEnabled
+              ? cfg.accentColor || '#E11D64'
+              : cfg.isLightTheme
+                ? 'rgba(15, 23, 42, 0.14)'
+                : 'rgba(210, 228, 255, 0.14)';
+          ctx.lineWidth = cfg.isPlaying && cfg.liquidEdgeEnabled ? 1.8 : 1.15;
+          ctx.stroke();
+
+          // Rain micro-droplet
+          if (cfg.isRainy && !cfg.expanded && cfg.liquidEdgeEnabled) {
+            st.dropTimer += dt * 60;
+            const mod = st.dropTimer % 180;
+            if (mod > 120) {
+              const p = (mod - 120) / 60;
+              const dropX = geo.xLeftWall + curW * 0.68;
+              const dropY = curH + 1 + p * 15;
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(dropX, dropY, 2.0 * (1 - p * 0.3), 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(110, 135, 255, 0.85)';
+              ctx.globalAlpha = Math.max(0, 1 - p);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+
+          // Holiday garland bulbs
+          if (cfg.holidayGarland) {
+            const bulbsCount = 12;
+            ctx.save();
+            for (let i = 0; i < bulbsCount; i++) {
+              const ptIdx = Math.min(
+                WAVE_STEPS,
+                Math.round(((i + 0.5) / bulbsCount) * WAVE_STEPS)
+              );
+              const bx = geo.bottomPoints[ptIdx * 2];
+              const by = geo.bottomPoints[ptIdx * 2 + 1] + 1;
+              const pulse = 0.55 + 0.45 * Math.sin(st.phase * 1.8 + i * 1.1);
+              ctx.globalAlpha = pulse;
+              ctx.beginPath();
+              ctx.arc(bx, by, 2.4, 0, Math.PI * 2);
+              ctx.fillStyle = GARLAND_COLORS[i % GARLAND_COLORS.length];
+              ctx.fill();
+            }
+            ctx.restore();
+          }
         }
       }
 
       const needsNext =
-        movingW ||
-        movingH ||
-        movingR ||
-        movingEar ||
-        movingMorph ||
+        isAnimating ||
         movingPull ||
         movingPullX ||
-        (cfg.isPlaying && cfg.liquidEdgeEnabled) ||
-        (cfg.isRainy && !cfg.expanded && cfg.liquidEdgeEnabled) ||
-        cfg.holidayGarland;
+        (!cfg.hidden &&
+          ((cfg.isPlaying && cfg.liquidEdgeEnabled) ||
+            (cfg.isRainy && !cfg.expanded && cfg.liquidEdgeEnabled) ||
+            cfg.holidayGarland));
 
       return needsNext;
     };
@@ -419,26 +520,35 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
     wake();
 
     const pullPollId = window.setInterval(() => {
-      if (pullTargetRef.current.active || springRef.current.pullStrength.value > 0.005) {
+      if (
+        !targetRef.current.hidden &&
+        (pullTargetRef.current.active || springRef.current.pullStrength.value > 0.005)
+      ) {
         wake();
       }
-    }, 32);
+    }, 24);
 
     return () => {
       mounted = false;
       window.clearInterval(pullPollId);
       if (rafId) cancelAnimationFrame(rafId);
+      if (wasAnimatingRef.current) {
+        wasAnimatingRef.current = false;
+        onAnimatingChangeRef.current?.(false);
+      }
     };
-  }, [bodyHitRef, pullTargetRef]);
+  }, [pullTargetRef]);
 
   useEffect(() => {
     wakeLoopRef.current();
   }, [
     expanded,
+    hidden,
     collapsedWidth,
     collapsedHeight,
     expandedWidth,
     expandedHeight,
+    scalePct,
     isPlaying,
     isRainy,
     liquidEdgeEnabled,
@@ -448,109 +558,110 @@ export const IslandSurface: React.FC<IslandSurfaceProps> = ({
     isLightTheme,
   ]);
 
-  const fillColor = isLightTheme ? 'rgba(246, 247, 251, 0.97)' : 'rgba(8, 9, 12, 0.98)';
-  const rimStroke = isPlaying && liquidEdgeEnabled
-    ? accentColor || '#E11D64'
-    : isLightTheme
-      ? 'rgba(15, 23, 42, 0.14)'
-      : 'rgba(210, 228, 255, 0.14)';
-
   return (
     <div className="fixed top-0 inset-x-0 z-40 flex justify-center pointer-events-none">
       <div
-        className="pointer-events-none"
+        ref={shellRef}
+        className="relative pointer-events-none"
         style={{
-          transform: `scale(${scalePct / 100})`,
+          width: `${stageW}px`,
+          height: `${stageH}px`,
+          transform: `translate3d(0px, ${hidden ? -34 : 0}px, 0px) scale(${(scalePct / 100) * (hidden ? 0.94 : 1)})`,
           transformOrigin: 'top center',
+          willChange: 'transform, opacity',
+          opacity: hidden ? 0 : 1,
+          visibility: hidden ? 'hidden' : 'visible',
         }}
       >
-        {/* Exact interactive hit box matching visible silhouette width x height */}
+        {/* Fixed hardware Canvas with exact 1:1 original obsidian silhouette */}
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: '50%',
+            width: `${canvasLogicalW}px`,
+            height: `${canvasLogicalH}px`,
+            transform: 'translate3d(-50%, 0px, 0px)',
+            pointerEvents: 'none',
+          }}
+        />
+
+        {/* bodyHitRef WRAPS clipRef so bodyHitRef.contains(e.target) is true for all pill/menu buttons */}
         <div
           ref={bodyHitRef}
           data-testid="island-body"
           data-expanded={expanded ? 'true' : 'false'}
-          className="relative pointer-events-auto"
+          className={hidden ? 'pointer-events-none' : 'pointer-events-auto'}
           style={{
-            width: `${initialW}px`,
-            height: `${initialH}px`,
+            position: 'absolute',
+            top: 0,
+            left: '50%',
+            width: `${targetW}px`,
+            height: `${targetH}px`,
+            transform: 'translate3d(-50%, 0px, 0px)',
           }}
         >
-          {/* Unified SVG Island Silhouette (concave top ears at y=0, magnetic pull, music edge) */}
-          <svg
-            ref={svgRef}
-            width={initialW + initialEar * 2}
-            height={initialH + BOTTOM_BLEED}
-            viewBox={`0 0 ${initialW + initialEar * 2} ${initialH + BOTTOM_BLEED}`}
+          <div
+            ref={clipRef}
+            className="relative z-10 overflow-hidden"
             style={{
               position: 'absolute',
               top: 0,
-              left: `${-initialEar}px`,
+              left: '50%',
+              width: `${stageW}px`,
+              height: `${stageH}px`,
+              transform: 'translate3d(-50%, 0px, 0px)',
+              contain: 'layout style paint',
+              willChange: 'clip-path',
               pointerEvents: 'none',
-              overflow: 'visible',
-              filter: isLightTheme
-                ? 'drop-shadow(0 14px 28px rgba(0, 0, 0, 0.18))'
-                : 'drop-shadow(0 16px 34px rgba(0, 0, 0, 0.72))',
-            }}
-            aria-hidden="true"
-          >
-            <path ref={bodyPathRef} fill={fillColor} />
-            <path
-              ref={glowPathRef}
-              fill="none"
-              stroke={accentColor || '#E11D64'}
-              strokeWidth={4.5}
-              strokeLinecap="round"
-              style={{ opacity: 0 }}
-            />
-            <path
-              ref={rimPathRef}
-              fill="none"
-              stroke={rimStroke}
-              strokeWidth={isPlaying && liquidEdgeEnabled ? 1.8 : 1.15}
-              strokeLinecap="round"
-            />
-            <circle
-              ref={dropCircleRef}
-              r={2}
-              fill="rgba(110, 135, 255, 0.85)"
-              style={{ opacity: 0 }}
-            />
-            <g ref={garlandGroupRef} style={{ opacity: 0 }}>
-              {Array.from({ length: 12 }).map((_, idx) => (
-                <circle key={idx} r={2.4} cx={0} cy={0} />
-              ))}
-            </g>
-          </svg>
-
-          {/* Clipped content container morphing identically inside SVG body */}
-          <div
-            ref={clipRef}
-            className="relative z-10 w-full h-full overflow-hidden"
-            style={{
-              borderBottomLeftRadius: `${initialR}px`,
-              borderBottomRightRadius: `${initialR}px`,
             }}
           >
-            {renderCollapsedLayer && (
-              <div
-                ref={collapsedLayerRef}
-                className="absolute inset-0 flex items-center justify-center"
-              >
-                {collapsedContent}
-              </div>
-            )}
+            <div
+              ref={collapsedLayerRef}
+              aria-hidden={expanded || hidden}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: '50%',
+                width: `${collapsedWidth}px`,
+                height: `${collapsedHeight}px`,
+                marginLeft: `${-collapsedWidth / 2}px`,
+                willChange: 'transform, opacity',
+                opacity: expanded ? 0 : 1,
+                visibility: expanded || hidden ? 'hidden' : 'visible',
+                pointerEvents: !expanded && !hidden ? 'auto' : 'none',
+              }}
+              className="flex items-center justify-center"
+            >
+              {collapsedContent}
+            </div>
 
-            {renderExpandedLayer && (
-              <div
-                ref={expandedLayerRef}
-                className="absolute inset-x-0 top-0 flex justify-center"
-              >
-                {expandedContent}
-              </div>
-            )}
+            <div
+              ref={expandedLayerRef}
+              aria-hidden={!expanded || hidden}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: '50%',
+                width: `${expandedWidth}px`,
+                height: `${expandedHeight}px`,
+                marginLeft: `${-expandedWidth / 2}px`,
+                willChange: 'transform, opacity',
+                opacity: expanded ? 1 : 0,
+                visibility: expanded && !hidden ? 'visible' : 'hidden',
+                pointerEvents: expanded && !hidden ? 'auto' : 'none',
+              }}
+              className="flex justify-center"
+            >
+              {expandedContent}
+            </div>
           </div>
         </div>
       </div>
     </div>
   );
 };
+
+export const IslandSurface = React.memo(IslandSurfaceInner);

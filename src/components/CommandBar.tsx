@@ -18,10 +18,12 @@ import {
   ShieldCheck,
   Mic,
   EyeOff,
+  Activity,
 } from 'lucide-react';
 import type { IslandSettings, LauncherShortcut, SelectionOverlayMode, SystemControlsState } from '../types/island';
 import type { Translations } from '../i18n/translations';
 import { parseCommandInput } from '../lib/pureLogic';
+import { bridge } from '../lib/bridge';
 
 interface CommandBarProps {
   open: boolean;
@@ -39,6 +41,7 @@ interface CommandBarProps {
   onAskAi: (question: string) => void;
   onToggleMic: () => void;
   onLockScreen: () => void;
+  onOpenTaskManager: () => void;
 }
 
 interface CommandAction {
@@ -65,6 +68,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
   onAskAi,
   onToggleMic,
   onLockScreen,
+  onOpenTaskManager,
 }) => {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
@@ -113,6 +117,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
         icon: ShieldCheck,
         run: () => onUpdateControls({ vpnConnected: !controls.vpnConnected }),
       },
+      { id: 'cmd-taskmgr', label: 'Диспетчер задач', source: 'Windows', icon: Activity, run: onOpenTaskManager },
       { id: 'cmd-theme', label: 'Тема оформления: переключить', source: 'Island', icon: Contrast, run: onToggleTheme },
       { id: 'cmd-mic', label: 'Микрофон: выключить или включить', source: 'Island', icon: Mic, run: onToggleMic },
       { id: 'cmd-lock', label: 'Заблокировать компьютер', source: 'Island', icon: Lock, run: onLockScreen },
@@ -122,11 +127,11 @@ export const CommandBar: React.FC<CommandBarProps> = ({
         source: sc.target,
         icon: Globe,
         run: () => {
-          if (sc.target.startsWith('http')) window.open(sc.target, '_blank', 'noopener');
+          bridge.launchShortcut(sc.target).catch(() => {});
         },
       })),
     ],
-    [controls.bluetoothEnabled, controls.vpnConnected, controls.wifiEnabled, settings.autoHide, settings.hideInFullscreen, shortcuts]
+    [controls.bluetoothEnabled, controls.vpnConnected, controls.wifiEnabled, onOpenTaskManager, settings.autoHide, settings.hideInFullscreen, shortcuts]
   );
 
   const results = useMemo(() => {

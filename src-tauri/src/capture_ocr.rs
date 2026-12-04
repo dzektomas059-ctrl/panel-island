@@ -64,7 +64,6 @@ pub fn capture_region_gdi(
     out_path: &std::path::Path,
 ) -> Result<CaptureResult, String> {
     use base64::Engine;
-    use image::{ImageBuffer, Rgba};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -113,13 +112,23 @@ pub fn capture_region_gdi(
             chunk.swap(0, 2);
             chunk[3] = 255;
         }
-        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
-            ImageBuffer::from_raw(w as u32, h as u32, pixels).ok_or("Image buffer error")?;
-        img.save(out_path).map_err(|e| e.to_string())?;
-        let png_bytes = std::fs::read(out_path).map_err(|e| e.to_string())?;
+        let mut png_bytes = Vec::with_capacity((w * h) as usize / 2);
+        {
+            use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+            use image::ImageEncoder;
+            let encoder = PngEncoder::new_with_quality(
+                &mut png_bytes,
+                CompressionType::Fast,
+                FilterType::NoFilter,
+            );
+            encoder
+                .write_image(&pixels, w as u32, h as u32, image::ExtendedColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
+        }
+        std::fs::write(out_path, &png_bytes).map_err(|e| e.to_string())?;
         let data_url = format!(
             "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(png_bytes)
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
         );
         Ok(CaptureResult {
             data_url,

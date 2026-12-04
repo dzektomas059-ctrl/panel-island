@@ -25,7 +25,7 @@ interface Snowflake {
   drift: number;
 }
 
-export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
+const LiquidEdgeCanvasInner: React.FC<LiquidEdgeCanvasProps> = ({
   width,
   height = 24,
   accentColor,
@@ -92,11 +92,16 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
 
     let rafId = 0;
     let running = true;
+    let lastTs = performance.now();
 
-    const renderFrame = () => {
+    const renderFrame = (now: number) => {
+      const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+      const dtScale = dt * 60;
+
       const p = propsRef.current;
       const st = stateRef.current;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(2.5, window.devicePixelRatio || 1);
       const targetW = Math.max(100, p.width);
       const targetH = p.height;
 
@@ -109,22 +114,20 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
       ctx.clearRect(0, 0, targetW, targetH);
 
       const targetPull = p.hoverPoint.active ? 1 : 0;
-      st.pullStrength += (targetPull - st.pullStrength) * 0.18;
+      const alphaPull = 1 - Math.exp(-12 * dt);
+      st.pullStrength += (targetPull - st.pullStrength) * alphaPull;
       if (p.hoverPoint.active) {
-        st.pullX += (p.hoverPoint.x - st.pullX) * 0.24;
+        st.pullX += (p.hoverPoint.x - st.pullX) * (1 - Math.exp(-16 * dt));
       }
 
       const sleepSag = p.reaction === 'sleep' ? 2.5 : 0;
 
-      // Liquid Ferrofluid Contour: attached directly at y = 0..2 so there is zero gap below the body.
-      // When completely idle (no playback, no hover pull), draw NOTHING — no floating gray bar!
       if (p.enabled) {
         const margin = p.isExpanded ? 54 : 28;
         const spanW = Math.max(40, targetW - margin * 2);
 
         if (p.isPlaying) {
-          // Animated organic music frequency wave hugging the bottom contour
-          st.phase += 0.08;
+          st.phase += dt * 4.8;
           ctx.beginPath();
           const steps = Math.max(64, Math.floor(spanW / 3));
           for (let i = 0; i <= steps; i++) {
@@ -153,7 +156,6 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
           ctx.lineCap = 'round';
           ctx.stroke();
         } else if (st.pullStrength > 0.02 || sleepSag > 0) {
-          // Ferrofluid organic bulge / droplet attached seamlessly to bottom casing edge (y = 0)
           const steps = 48;
           ctx.beginPath();
           ctx.moveTo(margin, 0);
@@ -189,9 +191,8 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Rain micro-droplet detaching directly from bottom casing when collapsed & rainy
         if (p.isRainy && !p.isExpanded) {
-          st.dropTimer += 1;
+          st.dropTimer += dtScale;
           if (st.dropTimer % 180 > 120) {
             const progress = ((st.dropTimer % 180) - 120) / 60;
             const dropX = targetW * 0.68;
@@ -205,9 +206,8 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
         }
       }
 
-      // Holiday garland bulbs hugging the bottom border
       if (p.holidayGarland) {
-        st.phase += 0.04;
+        st.phase += dt * 2.4;
         const colors = ['#EF4444', '#F5A623', '#22C55E', '#6E87FF', '#EC4899'];
         const count = Math.max(7, Math.floor(targetW / 28));
         for (let i = 0; i < count; i++) {
@@ -228,11 +228,10 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
         ctx.globalAlpha = 1;
       }
 
-      // Holiday snow
       if (p.holidaySnow) {
         for (const f of st.flakes) {
-          f.y += f.speed;
-          f.x += f.drift;
+          f.y += f.speed * dtScale;
+          f.x += f.drift * dtScale;
           if (f.y > targetH) {
             f.y = 0;
             f.x = Math.random() * targetW;
@@ -246,7 +245,6 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
         }
       }
 
-      // Smart render sleep: stop RAF loop when completely idle!
       const needsContinuous =
         p.isPlaying ||
         (p.isRainy && !p.isExpanded) ||
@@ -261,7 +259,7 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
       }
     };
 
-    renderFrame();
+    renderFrame(performance.now());
     return () => {
       running = false;
       if (rafId) cancelAnimationFrame(rafId);
@@ -291,3 +289,5 @@ export const LiquidEdgeCanvas: React.FC<LiquidEdgeCanvasProps> = ({
     />
   );
 };
+
+export const LiquidEdgeCanvas = React.memo(LiquidEdgeCanvasInner);

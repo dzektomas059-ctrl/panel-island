@@ -16,9 +16,15 @@ import {
   mergeUniqueById,
   computeIslandHitAndPull,
   shouldHoverOpenIsland,
+  shallowEqualMetrics,
+  shallowEqualMedia,
   applySettingsPatch,
+  computePhysicalSelectionRect,
+  applyControlsOptimisticPatch,
+  applyAudioSessionPatch,
+  formatUptimeLabel,
 } from './pureLogic';
-import type { IslandSettings } from '../types/island';
+import type { AudioState, IslandSettings, SystemControlsState } from '../types/island';
 
 test('switchKeyboardLayout converts QWERTY mistyped Russian and back', () => {
   assert.equal(switchKeyboardLayout('ghbdtn'), 'привет');
@@ -207,3 +213,111 @@ test('applySettingsPatch updates autoStart and preserves nested objects', () => 
   assert.equal(next.scalePct, 100);
   assert.equal(next.ai.model, 'llama');
 });
+
+test('expanded leave hysteresis margin prevents accidental close near border', () => {
+  const expandedRect = { left: 240, top: 0, right: 1040, bottom: 448, width: 800, height: 448 };
+  const nearEdge = computeIslandHitAndPull({
+    clientX: 1054,
+    clientY: 200,
+    rect: expandedRect,
+    expanded: true,
+    scalePct: 100,
+    earWidth: 16,
+    hitMargin: 22,
+  });
+  assert.equal(nearEdge.insideBody, true);
+
+  const outsideHysteresis = computeIslandHitAndPull({
+    clientX: 1070,
+    clientY: 200,
+    rect: expandedRect,
+    expanded: true,
+    scalePct: 100,
+    earWidth: 16,
+    hitMargin: 22,
+  });
+  assert.equal(outsideHysteresis.insideBody, false);
+});
+
+test('shallowEqualMetrics and shallowEqualMedia skip unchanged snapshots', () => {
+  const m1 = {
+    cpuPct: 14, ramPct: 42, ramUsedGb: 6.7, ramTotalGb: 16, gpuPct: 8,
+    netDownMbps: 1.5, netUpKbps: 120, batteryPct: 90, batteryStatus: 'discharging' as const,
+    batteryRemainingMin: 180, headphoneName: null, headphonePct: null,
+    micInUse: false, camInUse: false, hostname: 'PC',
+  };
+  assert.equal(shallowEqualMetrics(m1, { ...m1 }), true);
+  assert.equal(shallowEqualMetrics(m1, { ...m1, cpuPct: 22 }), false);
+
+  const t1 = {
+    id: '1', sourceApp: 'Spotify', title: 'Track', artist: 'Artist',
+    coverUrl: '', accentColor: '#6E87FF', isPlaying: true, positionSec: 12, durationSec: 180, volume: 70,
+  };
+  assert.equal(shallowEqualMedia(t1, { ...t1 }), true);
+  assert.equal(shallowEqualMedia(t1, { ...t1, positionSec: 13 }), false);
+});
+
+test('computePhysicalSelectionRect applies monitor origin and DPI scale cleanly', () => {
+  const phys = computePhysicalSelectionRect(
+    { left: 100, top: 50, width: 320, height: 180 },
+    { x: -1920, y: 0 },
+    1.25
+  );
+  assert.deepEqual(phys, { x: -1795, y: 63, width: 400, height: 225 });
+});
+
+test('applyControlsOptimisticPatch clears connected Wi-Fi and BT state when disabling radios', () => {
+  const base: SystemControlsState = {
+    wifiEnabled: true,
+    wifiSsid: 'Studio_5G',
+    wifiNetworks: [
+      { ssid: 'Studio_5G', signal: 92, secured: true, connected: true },
+      { ssid: 'Guest', signal: 50, secured: false, connected: false },
+    ],
+    bluetoothEnabled: true,
+    bluetoothDevices: [
+      { id: 'bt-1', name: 'XM4', kind: 'headphones', connected: true, batteryPct: 80 },
+    ],
+    windowsDarkTheme: true,
+    vpnConnected: false,
+    vpnProvider: 'WireGuard',
+    vpnCountry: '',
+    vpnIp: '',
+    monitors: [{ id: 'mon-1', name: 'DELL', brightness: 70, supportsDdc: true }],
+  };
+
+  const wifiOff = applyControlsOptimisticPatch(base, { wifiEnabled: false });
+  assert.equal(wifiOff.wifiEnabled, false);
+  assert.equal(wifiOff.wifiSsid, '');
+  assert.equal(wifiOff.wifiNetworks.every((n) => !n.connected), true);
+
+  const btOff = applyControlsOptimisticPatch(base, { bluetoothEnabled: false });
+  assert.equal(btOff.bluetoothEnabled, false);
+  assert.equal(btOff.bluetoothDevices[0].connected, false);
+});
+
+test('applyAudioSessionPatch updates matching PID volume clamped to 0..100 and formats uptime', () => {
+  const audio: AudioState = {
+    masterVolume: 70,
+    muted: false,
+    micMuted: false,
+    activeDeviceId: 'dev-1',
+    devices: [],
+    sessions: [
+      { pid: 101, name: 'Spotify', volume: 80, muted: false, icon: 'music' },
+      { pid: 202, name: 'Chrome', volume: 50, muted: true, icon: 'globe' },
+    ],
+    inputDevices: [],
+    selectedInputId: '',
+  };
+
+  const next = applyAudioSessionPatch(audio, 202, 135, false);
+  assert.equal(next.sessions[1].volume, 100);
+  assert.equal(next.sessions[1].muted, false);
+  assert.equal(next.sessions[0].volume, 80);
+
+  assert.equal(formatUptimeLabel(5430), '1ч 30м');
+  assert.equal(formatUptimeLabel(420), '7м');
+});
+
+

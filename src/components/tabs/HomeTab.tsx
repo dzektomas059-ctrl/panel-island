@@ -51,7 +51,9 @@ interface HomeTabProps {
   onMediaUpdate: (next: MediaTrackState) => void;
   onSwitchMediaSession?: () => void;
   onRefreshMedia?: () => void;
+  onRefreshAudio?: () => void;
   onAudioChange: (patch: Partial<AudioState>) => void;
+  onSessionVolumeChange?: (pid: number, volume: number, muted?: boolean) => void;
   onOpenOverlay: (mode: SelectionOverlayMode) => void;
   onFullscreenShot: () => void;
   onCleanClipboard: () => void;
@@ -135,7 +137,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onMediaUpdate,
   onSwitchMediaSession,
   onRefreshMedia,
+  onRefreshAudio,
   onAudioChange,
+  onSessionVolumeChange,
   onOpenOverlay,
   onFullscreenShot,
   onCleanClipboard,
@@ -402,8 +406,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowMixer((v) => !v);
+                  const next = !showMixer;
+                  setShowMixer(next);
                   setShowDevices(false);
+                  if (next) onRefreshAudio?.();
                 }}
                 aria-label={t.home.appMixer}
                 title={t.home.appMixer}
@@ -417,8 +423,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowDevices((v) => !v);
+                  const next = !showDevices;
+                  setShowDevices(next);
                   setShowMixer(false);
+                  if (next) onRefreshAudio?.();
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[12px] font-medium cursor-pointer max-w-[130px] ${
                   isLightTheme ? 'bg-[#E2E6F0] text-[#0D111A]' : 'bg-[#1A1E28] text-[#F2F5FB] hover:bg-[#232836]'
@@ -451,11 +459,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                             aria-label={`Volume ${sess.name}`}
                             onChange={(e) => {
                               const vol = Number(e.target.value);
-                              onAudioChange({
-                                sessions: audio.sessions.map((s) =>
-                                  s.pid === sess.pid ? { ...s, volume: vol, muted: false } : s
-                                ),
-                              });
+                              if (onSessionVolumeChange) {
+                                onSessionVolumeChange(sess.pid, vol, false);
+                              } else {
+                                onAudioChange({
+                                  sessions: audio.sessions.map((s) =>
+                                    s.pid === sess.pid ? { ...s, volume: vol, muted: false } : s
+                                  ),
+                                });
+                              }
                             }}
                             className="flex-1 h-1 rounded-full appearance-none bg-[#232836] accent-[#6E87FF] cursor-pointer"
                           />

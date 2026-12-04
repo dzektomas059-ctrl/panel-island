@@ -51,7 +51,7 @@ interface CharacterRendererProps {
   accentColor?: string;
 }
 
-export const CharacterRenderer: React.FC<CharacterRendererProps> = ({
+const CharacterRendererInner: React.FC<CharacterRendererProps> = ({
   character,
   reaction,
   cursorOffset = { x: 0, y: 0 },
@@ -326,3 +326,5 @@ export const CharacterRenderer: React.FC<CharacterRendererProps> = ({
     </div>
   );
 };
+
+export const CharacterRenderer = React.memo(CharacterRendererInner);

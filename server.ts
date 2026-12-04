@@ -121,7 +121,7 @@ const DEFAULT_SETTINGS = {
   autoHide: false,
   throughMode: false,
   notchMode: false,
-  hoverOpenDelayMs: 180,
+  hoverOpenDelayMs: 105,
   showSeconds: false,
   character: 'liquid',
   characterScale: 100,
@@ -173,7 +173,7 @@ const DEFAULT_SETTINGS = {
     autoPaste: true,
   },
   hotkeys: [
-    { id: 'toggle_island', action: 'Открыть / скрыть остров', keys: 'Ctrl+Alt+I' },
+    { id: 'toggle_island', action: 'Показать / скрыть остров', keys: 'Ctrl+Alt+Space' },
     { id: 'command_bar', action: 'Командная строка', keys: 'Alt+Space' },
     { id: 'ai_chat', action: 'Чат ИИ', keys: 'Ctrl+Alt+A' },
     { id: 'voice_to_text', action: 'Голос в текст', keys: 'Ctrl+Alt+D' },
@@ -521,14 +521,113 @@ async function startServer() {
     });
   });
 
+  app.get('/api/system/controls', (_req, res) => {
+    res.json(getKv('system_controls', {}));
+  });
+
   app.put('/api/system/controls', (req, res) => {
-    const next = { ...getKv('system_controls', {}), ...req.body };
+    const prev = getKv<any>('system_controls', {});
+    const patch = req.body || {};
+    const next = { ...prev, ...patch };
+    if (patch.wifiEnabled === false) {
+      next.wifiSsid = '';
+      next.wifiNetworks = (next.wifiNetworks || []).map((n: any) => ({ ...n, connected: false }));
+    } else if (patch.wifiEnabled === true && !next.wifiSsid && Array.isArray(next.wifiNetworks) && next.wifiNetworks.length > 0) {
+      const firstSsid = next.wifiNetworks[0].ssid;
+      next.wifiSsid = firstSsid;
+      next.wifiNetworks = next.wifiNetworks.map((n: any, i: number) => ({ ...n, connected: i === 0 }));
+    }
     setKv('system_controls', next);
     res.json(next);
   });
 
+  app.post('/api/system/controls/wifi/connect', (req, res) => {
+    const ssid = String(req.body?.ssid || '').trim();
+    if (!ssid) {
+      res.status(400).json({ error: 'Не указано имя сети Wi-Fi' });
+      return;
+    }
+    const prev = getKv<any>('system_controls', {});
+    const networks = Array.isArray(prev.wifiNetworks) ? prev.wifiNetworks : [];
+    const exists = networks.some((n: any) => n.ssid === ssid);
+    const updatedNetworks = (exists ? networks : [{ ssid, signal: 88, secured: true, connected: true }, ...networks]).map(
+      (n: any) => ({ ...n, connected: n.ssid === ssid })
+    );
+    const next = {
+      ...prev,
+      wifiEnabled: true,
+      wifiSsid: ssid,
+      wifiNetworks: updatedNetworks,
+    };
+    setKv('system_controls', next);
+    res.json(next);
+  });
+
+  app.post('/api/system/task-manager', async (_req, res) => {
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    const usedPct = Math.round(((totalMem - freeMem) / totalMem) * 100);
+    let processes: Array<{ pid: number; name: string; cpu: number; mem: number }> = [];
+    try {
+      const { execFile } = await import('child_process');
+      const raw = await new Promise<string>((resolve) => {
+        execFile('ps', ['-eo', 'pid,comm,%cpu,%mem', '--sort=-%cpu'], { timeout: 1200 }, (err, stdout) => {
+          resolve(err ? '' : stdout);
+        });
+      });
+      processes = raw
+        .split('\n')
+        .slice(1, 13)
+        .map((line) => line.trim().split(/\s+/))
+        .filter((parts) => parts.length >= 4)
+        .map((parts) => ({
+          pid: Number(parts[0]) || 0,
+          name: parts[1] || 'process',
+          cpu: Number(parts[2]) || 0,
+          mem: Number(parts[3]) || 0,
+        }))
+        .filter((p) => p.pid > 0);
+    } catch {
+      processes = [];
+    }
+    res.json({
+      ok: true,
+      mode: 'web',
+      hostname: os.hostname(),
+      cpuCount: os.cpus().length,
+      memUsedPct: usedPct,
+      totalMemGb: Math.round((totalMem / 1024 ** 3) * 10) / 10,
+      uptimeSec: Math.round(os.uptime()),
+      processes,
+    });
+  });
+
+  app.get('/api/system/audio', (_req, res) => {
+    res.json(getKv('audio_state', {}));
+  });
+
   app.put('/api/system/audio', (req, res) => {
-    const next = { ...getKv('audio_state', {}), ...req.body };
+    const prev = getKv<any>('audio_state', {});
+    const patch = req.body || {};
+    const next = { ...prev, ...patch };
+    if (patch.activeDeviceId && Array.isArray(next.devices)) {
+      next.devices = next.devices.map((d: any) => ({ ...d, isDefault: d.id === patch.activeDeviceId }));
+    }
+    setKv('audio_state', next);
+    res.json(next);
+  });
+
+  app.post('/api/system/audio/session', (req, res) => {
+    const pid = Number(req.body?.pid);
+    const volume = Math.max(0, Math.min(100, Math.round(Number(req.body?.volume ?? 100))));
+    const muted = typeof req.body?.muted === 'boolean' ? req.body.muted : undefined;
+    const prev = getKv<any>('audio_state', {});
+    const sessions = (Array.isArray(prev.sessions) ? prev.sessions : []).map((s: any) =>
+      s.pid === pid
+        ? { ...s, volume, muted: muted !== undefined ? muted : s.muted }
+        : s
+    );
+    const next = { ...prev, sessions };
     setKv('audio_state', next);
     res.json(next);
   });

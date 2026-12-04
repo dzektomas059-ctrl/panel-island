@@ -19,6 +19,10 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
 
+const FIXED_OVERLAY_W: i32 = 1280;
+const FIXED_OVERLAY_H: i32 = 700;
+const WEBVIEW2_BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
 #[derive(Clone)]
 struct OverlayHitState {
     expanded: bool,
@@ -26,13 +30,12 @@ struct OverlayHitState {
     selection_active: bool,
     through_mode: bool,
     has_live_card: bool,
+    island_hidden: bool,
     collapsed_width: f64,
     collapsed_height: f64,
     scale_pct: f64,
     hide_in_fullscreen: bool,
     peek_over_fullscreen: bool,
-    last_win_w: i32,
-    last_win_h: i32,
 }
 
 impl Default for OverlayHitState {
@@ -43,33 +46,13 @@ impl Default for OverlayHitState {
             selection_active: false,
             through_mode: false,
             has_live_card: false,
+            island_hidden: false,
             collapsed_width: 240.0,
             collapsed_height: 42.0,
             scale_pct: 100.0,
             hide_in_fullscreen: true,
             peek_over_fullscreen: false,
-            last_win_w: 300,
-            last_win_h: 96,
         }
-    }
-}
-
-fn desired_overlay_window_size(ov: &OverlayHitState) -> (i32, i32) {
-    let s = (ov.scale_pct / 100.0).clamp(0.7, 1.5);
-    if ov.modal_open {
-        (860, 540)
-    } else if ov.expanded {
-        ((850.0 * s).ceil() as i32, (496.0 * s).ceil() as i32)
-    } else if ov.has_live_card {
-        (
-            ((ov.collapsed_width.max(470.0) + 56.0) * s).ceil() as i32,
-            (196.0 * s).ceil() as i32,
-        )
-    } else {
-        (
-            ((ov.collapsed_width + 56.0).clamp(300.0, 520.0) * s).ceil() as i32,
-            ((ov.collapsed_height + 54.0).max(96.0) * s).ceil() as i32,
-        )
     }
 }
 
@@ -82,7 +65,8 @@ struct AppState {
     media_cache: Arc<tokio::sync::RwLock<media_audio::MediaSnapshotEnvelope>>,
     external_media: Arc<media_audio::ExternalMediaHub>,
     preferred_media_id: Arc<tokio::sync::RwLock<Option<String>>>,
-    resize_gen: Arc<AtomicU64>,
+    visibility_gen: Arc<AtomicU64>,
+    hotkey_statuses: Arc<Mutex<Vec<Value>>>,
 }
 
 async fn run_blocking_timeout<T, F>(timeout_ms: u64, f: F) -> Result<T, String>
@@ -139,7 +123,7 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
         "autoPaste": true
     });
     let hotkeys = json!([
-        { "id": "toggle_island", "action": "Открыть / скрыть остров", "keys": "Ctrl+Alt+I" },
+        { "id": "toggle_island", "action": "Показать / скрыть остров", "keys": "Ctrl+Alt+Space" },
         { "id": "command_bar", "action": "Командная строка", "keys": "Alt+Space" },
         { "id": "ai_chat", "action": "Чат ИИ", "keys": "Ctrl+Alt+A" },
         { "id": "voice_to_text", "action": "Голос в текст", "keys": "Ctrl+Alt+D" },
@@ -169,7 +153,7 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
         "autoHide": false,
         "throughMode": false,
         "notchMode": false,
-        "hoverOpenDelayMs": 180,
+        "hoverOpenDelayMs": 105,
         "showSeconds": false,
         "character": "liquid",
         "characterScale": 100,
@@ -197,38 +181,35 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
 }
 
 fn default_controls_json() -> Value {
-    json!({
-        "wifiEnabled": true,
-        "wifiSsid": "Wi-Fi",
-        "wifiNetworks": [],
-        "bluetoothEnabled": true,
-        "bluetoothDevices": [],
-        "windowsDarkTheme": true,
-        "vpnConnected": false,
-        "vpnProvider": "WireGuard",
-        "vpnCountry": "",
-        "vpnIp": "",
-        "monitors": [
-            { "id": "mon-1", "name": "Основной монитор", "brightness": 75, "supportsDdc": true }
-        ]
+    serde_json::to_value(system_controls::read_live_controls(false)).unwrap_or_else(|_| {
+        json!({
+            "wifiEnabled": false,
+            "wifiSsid": "",
+            "wifiNetworks": [],
+            "bluetoothEnabled": false,
+            "bluetoothDevices": [],
+            "windowsDarkTheme": true,
+            "vpnConnected": false,
+            "vpnProvider": "VPN",
+            "vpnCountry": "",
+            "vpnIp": "",
+            "monitors": []
+        })
     })
 }
 
 fn default_audio_json() -> Value {
-    let master_vol = media_audio::get_master_volume_pct().unwrap_or(62);
-    json!({
-        "masterVolume": master_vol,
-        "muted": false,
-        "micMuted": false,
-        "activeDeviceId": "dev-speakers",
-        "devices": [
-            { "id": "dev-speakers", "name": "Динамики", "kind": "speakers", "isDefault": true }
-        ],
-        "sessions": [],
-        "inputDevices": [
-            { "id": "mic-1", "name": "Микрофон по умолчанию", "isDefault": true }
-        ],
-        "selectedInputId": "mic-1"
+    serde_json::to_value(media_audio::read_live_audio_snapshot()).unwrap_or_else(|_| {
+        json!({
+            "masterVolume": 62,
+            "muted": false,
+            "micMuted": false,
+            "activeDeviceId": "",
+            "devices": [],
+            "sessions": [],
+            "inputDevices": [],
+            "selectedInputId": ""
+        })
     })
 }
 
@@ -242,16 +223,42 @@ fn load_kv_json(storage: &storage::AppStorage, key: &str, fallback: Value) -> Va
     fallback
 }
 
-/// One-time migration on existing SQLite DBs so `showInCaptures` defaults to `true`
-/// instead of carrying over `false` from older versions.
+/// Migrations on existing SQLite DBs:
+/// - v2: `showInCaptures` defaults to `true`
+/// - v3: upgrade default `toggle_island` shortcut to `Ctrl+Alt+Space` and hover delay to `105ms`
 fn load_and_migrate_settings(storage: &storage::AppStorage, autostart: bool) -> Value {
     let mut settings = load_kv_json(storage, "settings", default_settings_json(autostart));
+    let mut dirty = false;
     if storage.get_kv("migrated_show_captures_v2").as_deref() != Some("1") {
         if let Some(obj) = settings.as_object_mut() {
             obj.insert("showInCaptures".into(), Value::Bool(true));
         }
-        let _ = storage.set_kv("settings", &settings.to_string());
         let _ = storage.set_kv("migrated_show_captures_v2", "1");
+        dirty = true;
+    }
+    if storage.get_kv("migrated_overlay_v3").as_deref() != Some("1") {
+        if let Some(obj) = settings.as_object_mut() {
+            if obj.get("hoverOpenDelayMs").and_then(|v| v.as_i64()) == Some(180) {
+                obj.insert("hoverOpenDelayMs".into(), json!(105));
+            }
+            if let Some(arr) = obj.get_mut("hotkeys").and_then(|v| v.as_array_mut()) {
+                for entry in arr.iter_mut() {
+                    if entry.get("id").and_then(|v| v.as_str()) == Some("toggle_island") {
+                        if let Some(hk_obj) = entry.as_object_mut() {
+                            hk_obj.insert("action".into(), json!("Показать / скрыть остров"));
+                            if hk_obj.get("keys").and_then(|v| v.as_str()) == Some("Ctrl+Alt+I") {
+                                hk_obj.insert("keys".into(), json!("Ctrl+Alt+Space"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = storage.set_kv("migrated_overlay_v3", "1");
+        dirty = true;
+    }
+    if dirty {
+        let _ = storage.set_kv("settings", &settings.to_string());
     }
     settings
 }
@@ -281,14 +288,86 @@ fn get_phone_server_port(phone_share: &Arc<Mutex<Option<clipboard_shelf::PhoneSh
     0
 }
 
-fn register_hotkeys_from_settings(app: &AppHandle, settings: &Value) {
+fn toggle_island_visibility(
+    app: &AppHandle,
+    overlay: &Arc<Mutex<OverlayHitState>>,
+    vis_gen: &Arc<AtomicU64>,
+    force_hidden: Option<bool>,
+) {
+    let next_hidden = if let Ok(mut ov) = overlay.lock() {
+        let target = force_hidden.unwrap_or(!ov.island_hidden);
+        if ov.island_hidden == target {
+            return;
+        }
+        ov.island_hidden = target;
+        if target {
+            ov.expanded = false;
+        }
+        target
+    } else {
+        return;
+    };
+
+    let my_gen = vis_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window("main") {
+            if next_hidden {
+                let _ = win.set_ignore_cursor_events(true);
+                if let Ok(hwnd) = win.hwnd() {
+                    win32_overlay::set_interactive_focus(hwnd.0 as isize, false);
+                }
+            } else if let Ok(hwnd) = win.hwnd() {
+                win32_overlay::show_window_no_activate(hwnd.0 as isize);
+            }
+        }
+    });
+
+    let _ = app.emit("island://visibility", json!({ "hidden": next_hidden }));
+
+    if next_hidden {
+        let app_hide = app.clone();
+        let ov_arc = overlay.clone();
+        let gen_arc = vis_gen.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+            if gen_arc.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let still_hidden = ov_arc.lock().map(|ov| ov.island_hidden).unwrap_or(false);
+            if still_hidden {
+                let app_m = app_hide.clone();
+                let _ = app_hide.run_on_main_thread(move || {
+                    if let Some(win) = app_m.get_webview_window("main") {
+                        if let Ok(hwnd) = win.hwnd() {
+                            win32_overlay::hide_window_overlay(hwnd.0 as isize);
+                        }
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn register_hotkeys_from_settings(
+    app: &AppHandle,
+    settings: &Value,
+    overlay: &Arc<Mutex<OverlayHitState>>,
+    vis_gen: &Arc<AtomicU64>,
+    statuses_out: &Arc<Mutex<Vec<Value>>>,
+) {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let manager = app.global_shortcut();
     let _ = manager.unregister_all();
 
+    let mut statuses: Vec<Value> = Vec::new();
     let Some(list) = settings.get("hotkeys").and_then(|v| v.as_array()) else {
+        if let Ok(mut g) = statuses_out.lock() {
+            *g = statuses;
+        }
         return;
     };
+
     for entry in list {
         let Some(id) = entry.get("id").and_then(|v| v.as_str()) else { continue; };
         let Some(keys) = entry.get("keys").and_then(|v| v.as_str()) else { continue; };
@@ -297,12 +376,39 @@ fn register_hotkeys_from_settings(app: &AppHandle, settings: &Value) {
             continue;
         }
         let action_id = id.to_string();
-        let _ = manager.on_shortcut(norm.as_str(), move |app_h, _sc, ev| {
+        let ov_c = overlay.clone();
+        let vis_c = vis_gen.clone();
+        match manager.on_shortcut(norm.as_str(), move |app_h, _sc, ev| {
             if ev.state == ShortcutState::Pressed {
-                let _ = app_h.emit("island://hotkey", json!({ "id": action_id }));
+                if action_id == "toggle_island" {
+                    toggle_island_visibility(app_h, &ov_c, &vis_c, None);
+                } else {
+                    let was_hidden = ov_c.lock().map(|g| g.island_hidden).unwrap_or(false);
+                    if was_hidden {
+                        toggle_island_visibility(app_h, &ov_c, &vis_c, Some(false));
+                    }
+                    let _ = app_h.emit("island://hotkey", json!({ "id": action_id }));
+                }
             }
-        });
+        }) {
+            Ok(_) => {
+                statuses.push(json!({ "id": id, "keys": keys, "ok": true }));
+            }
+            Err(err) => {
+                statuses.push(json!({
+                    "id": id,
+                    "keys": keys,
+                    "ok": false,
+                    "error": format!("Занята другой программой или недопустима ({err})")
+                }));
+            }
+        }
     }
+
+    if let Ok(mut g) = statuses_out.lock() {
+        *g = statuses.clone();
+    }
+    let _ = app.emit("island://hotkey-status", &statuses);
 }
 
 #[tauri::command]
@@ -323,13 +429,10 @@ async fn bootstrap_app(state: State<'_, AppState>) -> Result<Value, String> {
         }
         let _ = storage.set_kv("settings", &settings.to_string());
 
-        let controls = load_kv_json(&storage, "system_controls", default_controls_json());
-        let mut audio = load_kv_json(&storage, "audio_state", default_audio_json());
-        if let Ok(live_vol) = media_audio::get_master_volume_pct() {
-            if let Some(obj) = audio.as_object_mut() {
-                obj.insert("masterVolume".into(), Value::Number(live_vol.into()));
-            }
-        }
+        let controls = load_live_controls_merged(&storage, false);
+        let audio = serde_json::to_value(media_audio::read_live_audio_snapshot())
+            .unwrap_or_else(|_| default_audio_json());
+        let _ = storage.set_kv("audio_state", &audio.to_string());
         let clip_limit = settings
             .get("clipboardLimit")
             .and_then(|v| v.as_i64())
@@ -418,8 +521,11 @@ async fn update_settings(
     if patch.get("hotkeys").is_some() {
         let app_hk = app.clone();
         let upd_hk = updated.clone();
+        let ov_hk = state.overlay.clone();
+        let vis_hk = state.visibility_gen.clone();
+        let st_hk = state.hotkey_statuses.clone();
         let _ = app.run_on_main_thread(move || {
-            register_hotkeys_from_settings(&app_hk, &upd_hk);
+            register_hotkeys_from_settings(&app_hk, &upd_hk, &ov_hk, &vis_hk, &st_hk);
         });
     }
 
@@ -427,24 +533,116 @@ async fn update_settings(
     Ok(updated)
 }
 
-#[tauri::command]
-async fn update_system_controls(state: State<'_, AppState>, patch: Value) -> Result<Value, String> {
-    let storage = state.storage.clone();
-    run_blocking_timeout(2000, move || {
-        let mut current = load_kv_json(&storage, "system_controls", default_controls_json());
-        merge_json(&mut current, &patch);
-        if let Some(dark) = patch.get("windowsDarkTheme").and_then(|v| v.as_bool()) {
-            let _ = system_controls::set_windows_dark_theme(dark);
-        }
-        if let Some(monitors) = patch.get("monitors").and_then(|v| v.as_array()) {
-            for (idx, m) in monitors.iter().enumerate() {
-                if let Some(b) = m.get("brightness").and_then(|v| v.as_u64()) {
-                    let _ = system_controls::set_monitor_ddc_brightness(idx, b as u32);
+fn load_live_controls_merged(storage: &storage::AppStorage, force_refresh_bt: bool) -> Value {
+    let saved = storage
+        .get_kv("system_controls")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let mut live = serde_json::to_value(system_controls::read_live_controls(force_refresh_bt))
+        .unwrap_or_else(|_| default_controls_json());
+    if let (Some(live_obj), Some(saved_obj)) = (live.as_object_mut(), saved.as_ref().and_then(|v| v.as_object())) {
+        for k in ["vpnCountry", "vpnIp"] {
+            if let Some(v) = saved_obj.get(k).and_then(|x| x.as_str()) {
+                if !v.is_empty() {
+                    live_obj.insert(k.into(), Value::String(v.to_string()));
                 }
             }
         }
-        storage.set_kv("system_controls", &current.to_string())?;
-        Ok(current)
+    }
+    let _ = storage.set_kv("system_controls", &live.to_string());
+    live
+}
+
+#[tauri::command]
+async fn get_system_controls(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    let refresh_bt = force_refresh.unwrap_or(false);
+    run_blocking_timeout(3200, move || Ok(load_live_controls_merged(&storage, refresh_bt))).await
+}
+
+#[tauri::command]
+async fn update_system_controls(state: State<'_, AppState>, patch: Value) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(4000, move || {
+        let prev = load_kv_json(&storage, "system_controls", default_controls_json());
+
+        if let Some(wifi) = patch.get("wifiEnabled").and_then(|v| v.as_bool()) {
+            let prev_wifi = prev.get("wifiEnabled").and_then(|v| v.as_bool()).unwrap_or(wifi);
+            if wifi != prev_wifi || patch.as_object().map(|m| m.len() == 1).unwrap_or(false) {
+                system_controls::set_wifi_enabled(wifi)?;
+            }
+        }
+        if let Some(bt) = patch.get("bluetoothEnabled").and_then(|v| v.as_bool()) {
+            let prev_bt = prev.get("bluetoothEnabled").and_then(|v| v.as_bool()).unwrap_or(bt);
+            if bt != prev_bt || patch.as_object().map(|m| m.len() == 1).unwrap_or(false) {
+                system_controls::set_bluetooth_enabled(bt)?;
+            }
+        }
+        if let Some(dark) = patch.get("windowsDarkTheme").and_then(|v| v.as_bool()) {
+            system_controls::set_windows_dark_theme(dark)?;
+        }
+        if let Some(vpn_req) = patch.get("vpnConnected").and_then(|v| v.as_bool()) {
+            let prev_vpn = prev.get("vpnConnected").and_then(|v| v.as_bool()).unwrap_or(false);
+            if vpn_req != prev_vpn {
+                system_controls::open_windows_vpn_settings()?;
+            }
+        }
+        if let Some(monitors) = patch.get("monitors").and_then(|v| v.as_array()) {
+            let prev_mons = prev.get("monitors").and_then(|v| v.as_array());
+            for (idx, m) in monitors.iter().enumerate() {
+                if let Some(b) = m.get("brightness").and_then(|v| v.as_u64()) {
+                    let prev_b = prev_mons
+                        .and_then(|arr| arr.get(idx))
+                        .and_then(|pm| pm.get("brightness"))
+                        .and_then(|v| v.as_u64());
+                    if prev_b != Some(b) || monitors.len() == 1 {
+                        system_controls::set_monitor_ddc_brightness(idx, b as u32)?;
+                    }
+                }
+            }
+        }
+
+        Ok(load_live_controls_merged(&storage, false))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn connect_wifi_network(state: State<'_, AppState>, ssid: String) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(4500, move || {
+        system_controls::connect_wifi_network(&ssid)?;
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        Ok(load_live_controls_merged(&storage, false))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_task_manager() -> Result<(), String> {
+    run_blocking_timeout(1500, system_controls::launch_task_manager).await
+}
+
+#[tauri::command]
+async fn open_bluetooth_settings() -> Result<(), String> {
+    run_blocking_timeout(1500, system_controls::open_windows_bluetooth_settings).await
+}
+
+#[tauri::command]
+async fn open_vpn_settings() -> Result<(), String> {
+    run_blocking_timeout(1500, system_controls::open_windows_vpn_settings).await
+}
+
+#[tauri::command]
+async fn get_audio_state(state: State<'_, AppState>) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1800, move || {
+        let snap = serde_json::to_value(media_audio::read_live_audio_snapshot())
+            .map_err(|e| e.to_string())?;
+        let _ = storage.set_kv("audio_state", &snap.to_string());
+        Ok(snap)
     })
     .await
 }
@@ -452,20 +650,60 @@ async fn update_system_controls(state: State<'_, AppState>, patch: Value) -> Res
 #[tauri::command]
 async fn update_audio_state(state: State<'_, AppState>, patch: Value) -> Result<Value, String> {
     let storage = state.storage.clone();
-    run_blocking_timeout(1500, move || {
-        let mut current = load_kv_json(&storage, "audio_state", default_audio_json());
-        merge_json(&mut current, &patch);
-        if let Some(muted) = patch.get("muted").and_then(|v| v.as_bool()) {
-            if muted {
-                let _ = media_audio::set_master_volume_pct(0);
-            } else if let Some(vol) = current.get("masterVolume").and_then(|v| v.as_u64()) {
-                let _ = media_audio::set_master_volume_pct(vol as u32);
+    run_blocking_timeout(2000, move || {
+        let prev = load_kv_json(&storage, "audio_state", default_audio_json());
+        if let Some(dev_id) = patch.get("activeDeviceId").and_then(|v| v.as_str()) {
+            let prev_id = prev.get("activeDeviceId").and_then(|v| v.as_str()).unwrap_or("");
+            if !dev_id.is_empty() && dev_id != prev_id {
+                media_audio::set_default_audio_endpoint(dev_id)?;
             }
-        } else if let Some(vol) = patch.get("masterVolume").and_then(|v| v.as_u64()) {
-            let _ = media_audio::set_master_volume_pct(vol as u32);
         }
-        storage.set_kv("audio_state", &current.to_string())?;
-        Ok(current)
+        if let Some(muted) = patch.get("muted").and_then(|v| v.as_bool()) {
+            media_audio::set_master_mute(muted)?;
+        }
+        if let Some(vol) = patch.get("masterVolume").and_then(|v| v.as_u64()) {
+            media_audio::set_master_volume_pct(vol as u32)?;
+        }
+        if let Some(mic_muted) = patch.get("micMuted").and_then(|v| v.as_bool()) {
+            let sel_in = patch
+                .get("selectedInputId")
+                .and_then(|v| v.as_str())
+                .or_else(|| prev.get("selectedInputId").and_then(|v| v.as_str()));
+            media_audio::set_mic_mute(mic_muted, sel_in)?;
+        }
+        if let Some(sessions) = patch.get("sessions").and_then(|v| v.as_array()) {
+            for s in sessions {
+                if let (Some(pid), Some(vol)) = (
+                    s.get("pid").and_then(|v| v.as_u64()),
+                    s.get("volume").and_then(|v| v.as_u64()),
+                ) {
+                    let muted = s.get("muted").and_then(|v| v.as_bool());
+                    let _ = media_audio::set_audio_session_volume(pid as u32, vol as u32, muted);
+                }
+            }
+        }
+        let fresh = serde_json::to_value(media_audio::read_live_audio_snapshot())
+            .map_err(|e| e.to_string())?;
+        storage.set_kv("audio_state", &fresh.to_string())?;
+        Ok(fresh)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_audio_session_volume(
+    state: State<'_, AppState>,
+    pid: u32,
+    volume: u32,
+    muted: Option<bool>,
+) -> Result<Value, String> {
+    let storage = state.storage.clone();
+    run_blocking_timeout(1500, move || {
+        media_audio::set_audio_session_volume(pid, volume, muted)?;
+        let fresh = serde_json::to_value(media_audio::read_live_audio_snapshot())
+            .map_err(|e| e.to_string())?;
+        let _ = storage.set_kv("audio_state", &fresh.to_string());
+        Ok(fresh)
     })
     .await
 }
@@ -936,7 +1174,7 @@ async fn capture_fullscreen(state: State<'_, AppState>) -> Result<capture_ocr::C
         .data_dir
         .join("captures")
         .join(format!("full_{}.png", chrono::Utc::now().timestamp_millis()));
-    run_blocking_timeout(2000, move || capture_ocr::capture_fullscreen_gdi(&out)).await
+    run_blocking_timeout(5000, move || capture_ocr::capture_fullscreen_gdi(&out)).await
 }
 
 #[tauri::command]
@@ -952,7 +1190,7 @@ async fn capture_screen_region(
         .data_dir
         .join("captures")
         .join(format!("region_{}.png", chrono::Utc::now().timestamp_millis()));
-    run_blocking_timeout(2000, move || capture_ocr::capture_region_gdi(x, y, width, height, &out)).await
+    run_blocking_timeout(3500, move || capture_ocr::capture_region_gdi(x, y, width, height, &out)).await
 }
 
 #[tauri::command]
@@ -968,7 +1206,7 @@ async fn ocr_screen_region(
         .data_dir
         .join("captures")
         .join(format!("ocr_{}.png", chrono::Utc::now().timestamp_millis()));
-    run_blocking_timeout(2000, move || {
+    run_blocking_timeout(3500, move || {
         capture_ocr::capture_region_gdi(x, y, width, height, &out)?;
         let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&out);
@@ -990,7 +1228,7 @@ async fn scan_qr_screen_region(
         .data_dir
         .join("captures")
         .join(format!("qr_{}.png", chrono::Utc::now().timestamp_millis()));
-    run_blocking_timeout(2000, move || {
+    run_blocking_timeout(3500, move || {
         capture_ocr::capture_region_gdi(x, y, width, height, &out)?;
         let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&out);
@@ -1005,28 +1243,36 @@ async fn pick_screen_color(x: i32, y: i32) -> Result<capture_ocr::ColorPickResul
 }
 
 #[tauri::command]
-async fn set_selection_fullscreen(app: AppHandle, state: State<'_, AppState>, active: bool) -> Result<(), String> {
-    let (norm_w, norm_h) = if let Ok(mut ov) = state.overlay.lock() {
+async fn set_selection_fullscreen(app: AppHandle, state: State<'_, AppState>, active: bool) -> Result<Value, String> {
+    if let Ok(mut ov) = state.overlay.lock() {
         ov.selection_active = active;
-        desired_overlay_window_size(&ov)
-    } else {
-        (300, 96)
-    };
+    }
     let app_c = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let _ = app.run_on_main_thread(move || {
+        let mut res = (0i32, 0i32, 1.0f64);
         if let Some(win) = app_c.get_webview_window("main") {
-            let _ = win.set_ignore_cursor_events(false);
+            let _ = win.set_ignore_cursor_events(!active);
             if let Ok(hwnd) = win.hwnd() {
-                win32_overlay::set_selection_fullscreen(hwnd.0 as isize, active, norm_w, norm_h);
+                res = win32_overlay::set_selection_fullscreen(
+                    hwnd.0 as isize,
+                    active,
+                    FIXED_OVERLAY_W,
+                    FIXED_OVERLAY_H,
+                );
             }
         }
+        let _ = tx.send(res);
     });
-    Ok(())
+    let (origin_x, origin_y, scale) = match tokio::time::timeout(std::time::Duration::from_millis(600), rx).await {
+        Ok(Ok(v)) => v,
+        _ => (0, 0, 1.0),
+    };
+    Ok(json!({ "originX": origin_x, "originY": origin_y, "scale": scale }))
 }
 
 #[tauri::command]
 async fn sync_island_window_state(
-    app: AppHandle,
     state: State<'_, AppState>,
     expanded: bool,
     modal_open: bool,
@@ -1036,80 +1282,34 @@ async fn sync_island_window_state(
     collapsed_height: f64,
     scale_pct: f64,
 ) -> Result<(), String> {
-    let (target_w, target_h, prev_w, prev_h, sel_active, expanding_or_modal) =
-        if let Ok(mut ov) = state.overlay.lock() {
-            ov.expanded = expanded;
-            ov.modal_open = modal_open;
-            ov.through_mode = through_mode;
-            ov.has_live_card = has_live_card.unwrap_or(false);
-            ov.collapsed_width = collapsed_width;
-            ov.collapsed_height = collapsed_height;
-            ov.scale_pct = scale_pct;
-            let (tw, th) = desired_overlay_window_size(&ov);
-            let pw = ov.last_win_w;
-            let ph = ov.last_win_h;
-            let growing = tw > pw || th > ph || ov.expanded || ov.modal_open || ov.has_live_card;
-            if growing && !ov.selection_active {
-                ov.last_win_w = tw;
-                ov.last_win_h = th;
-            }
-            (tw, th, pw, ph, ov.selection_active, growing)
-        } else {
-            return Ok(());
-        };
-
-    if sel_active || (target_w == prev_w && target_h == prev_h) {
-        return Ok(());
+    if let Ok(mut ov) = state.overlay.lock() {
+        ov.expanded = expanded;
+        ov.modal_open = modal_open;
+        ov.through_mode = through_mode;
+        ov.has_live_card = has_live_card.unwrap_or(false);
+        ov.collapsed_width = collapsed_width;
+        ov.collapsed_height = collapsed_height;
+        ov.scale_pct = scale_pct;
     }
+    Ok(())
+}
 
-    let my_gen = state.resize_gen.fetch_add(1, Ordering::SeqCst) + 1;
+#[tauri::command]
+async fn get_hotkey_statuses(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    Ok(state
+        .hotkey_statuses
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default())
+}
 
-    if expanding_or_modal {
-        let app_c = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_c.get_webview_window("main") {
-                if let Ok(hwnd) = win.hwnd() {
-                    win32_overlay::resize_and_center_top(hwnd.0 as isize, target_w, target_h);
-                }
-            }
-        });
-    } else {
-        let app_c = app.clone();
-        let ov_arc = state.overlay.clone();
-        let gen_arc = state.resize_gen.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(340)).await;
-            if gen_arc.load(Ordering::SeqCst) != my_gen {
-                return;
-            }
-            let maybe_size = if let Ok(mut ov) = ov_arc.lock() {
-                if !ov.selection_active && !ov.expanded && !ov.modal_open && !ov.has_live_card {
-                    let (cw, ch) = desired_overlay_window_size(&ov);
-                    if cw != ov.last_win_w || ch != ov.last_win_h {
-                        ov.last_win_w = cw;
-                        ov.last_win_h = ch;
-                        Some((cw, ch))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some((cw, ch)) = maybe_size {
-                let app_m = app_c.clone();
-                let _ = app_c.run_on_main_thread(move || {
-                    if let Some(win) = app_m.get_webview_window("main") {
-                        if let Ok(hwnd) = win.hwnd() {
-                            win32_overlay::resize_and_center_top(hwnd.0 as isize, cw, ch);
-                        }
-                    }
-                });
-            }
-        });
-    }
+#[tauri::command]
+async fn set_island_hidden(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hidden: bool,
+) -> Result<(), String> {
+    toggle_island_visibility(&app, &state.overlay, &state.visibility_gen, Some(hidden));
     Ok(())
 }
 
@@ -1315,6 +1515,7 @@ async fn open_settings_window(app: AppHandle, section: Option<String>) -> Result
             .decorations(false)
             .transparent(true)
             .background_color(tauri::window::Color(0, 0, 0, 0))
+            .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
             .center()
             .build();
     });
@@ -1355,7 +1556,8 @@ pub fn run() {
         media_audio::MediaSnapshotEnvelope::default(),
     ));
     let preferred_media_id = Arc::new(tokio::sync::RwLock::new(None));
-    let resize_gen = Arc::new(AtomicU64::new(0));
+    let visibility_gen = Arc::new(AtomicU64::new(0));
+    let hotkey_statuses = Arc::new(Mutex::new(Vec::new()));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -1368,36 +1570,37 @@ pub fn run() {
             media_cache: media_cache.clone(),
             external_media: external_media.clone(),
             preferred_media_id: preferred_media_id.clone(),
-            resize_gen,
+            visibility_gen: visibility_gen.clone(),
+            hotkey_statuses: hotkey_statuses.clone(),
         })
         .setup(move |app| {
             let autostart = win32_overlay::get_windows_autostart();
             let initial_settings = load_and_migrate_settings(&store, autostart);
-            let (init_w, init_h) = if let Ok(mut ov) = overlay.lock() {
+            if let Ok(mut ov) = overlay.lock() {
                 ov.through_mode = initial_settings["throughMode"].as_bool().unwrap_or(false);
                 ov.scale_pct = initial_settings["scalePct"].as_f64().unwrap_or(100.0);
                 ov.hide_in_fullscreen = initial_settings["hideInFullscreen"].as_bool().unwrap_or(true);
                 ov.peek_over_fullscreen = initial_settings["peekOverFullscreen"].as_bool().unwrap_or(false);
-                let (w, h) = desired_overlay_window_size(&ov);
-                ov.last_win_w = w;
-                ov.last_win_h = h;
-                (w, h)
-            } else {
-                (300, 96)
-            };
+            }
 
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
                 let _ = main_win.set_ignore_cursor_events(true);
                 if let Ok(hwnd) = main_win.hwnd() {
                     let raw = hwnd.0 as isize;
-                    // Always start with WDA_NONE (0) so Windows screenshots never turn black
+                    // Always start with WDA_NONE (0) and fixed centered-top transparent overlay size
                     win32_overlay::apply_overlay_window_styles(raw);
-                    win32_overlay::resize_and_center_top(raw, init_w, init_h);
+                    win32_overlay::init_fixed_overlay_window(raw, FIXED_OVERLAY_W, FIXED_OVERLAY_H);
                 }
             }
 
-            register_hotkeys_from_settings(app.handle(), &initial_settings);
+            register_hotkeys_from_settings(
+                app.handle(),
+                &initial_settings,
+                &overlay,
+                &visibility_gen,
+                &hotkey_statuses,
+            );
 
             // Start Phone Share + External Media local HTTP server (port 47921 with fallback)
             let ps_holder = phone_share.clone();
@@ -1438,8 +1641,8 @@ pub fn run() {
                 }
             });
 
-            // Background hit-test (25ms) & fullscreen visibility thread.
-            // Strictly caches previous values and ONLY invokes Win32/Tauri APIs on actual transitions.
+            // Adaptive background hit-test (8ms in top trigger zone / expanded, 45ms when idle far away)
+            // + cursor-move forwarding so WS_EX_TRANSPARENT collapsed pill still receives hover/magnetic pull.
             #[cfg(windows)]
             {
                 let hit_app = app.handle().clone();
@@ -1447,10 +1650,13 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let mut last_ignore: Option<bool> = Some(true);
                     let mut hidden_by_fs = false;
-                    let mut fs_tick: u32 = 0;
+                    let mut last_fs_check = std::time::Instant::now();
+                    let mut last_cursor_px: (i32, i32) = (i32::MIN, i32::MIN);
+                    let mut was_in_zone = false;
+                    let mut next_sleep_ms: u64 = 35;
 
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        std::thread::sleep(std::time::Duration::from_millis(next_sleep_ms));
                         let Some(main_win) = hit_app.get_webview_window("main") else {
                             continue;
                         };
@@ -1460,62 +1666,121 @@ pub fn run() {
                         let raw = hwnd.0 as isize;
                         let ov = hit_state.lock().map(|g| g.clone()).unwrap_or_default();
 
-                        fs_tick = fs_tick.wrapping_add(1);
-                        if fs_tick % 10 == 0 {
-                            if ov.hide_in_fullscreen && !ov.expanded && !ov.modal_open && !ov.selection_active {
+                        if last_fs_check.elapsed() >= std::time::Duration::from_millis(250) {
+                            last_fs_check = std::time::Instant::now();
+                            if !ov.island_hidden
+                                && ov.hide_in_fullscreen
+                                && !ov.expanded
+                                && !ov.modal_open
+                                && !ov.selection_active
+                            {
                                 let is_fs = win32_overlay::is_foreground_fullscreen(raw);
                                 let peek = ov.peek_over_fullscreen && win32_overlay::is_cursor_at_top_edge(8);
                                 let should_hide = is_fs && !peek;
                                 if should_hide != hidden_by_fs {
                                     if should_hide {
-                                        let _ = main_win.hide();
+                                        win32_overlay::hide_window_overlay(raw);
                                     } else {
-                                        let _ = main_win.show();
+                                        win32_overlay::show_window_no_activate(raw);
                                     }
                                     hidden_by_fs = should_hide;
                                 }
-                            } else if hidden_by_fs {
-                                let _ = main_win.show();
+                            } else if hidden_by_fs && !ov.island_hidden {
+                                win32_overlay::show_window_no_activate(raw);
                                 hidden_by_fs = false;
                             }
                         }
 
+                        if ov.island_hidden || hidden_by_fs {
+                            next_sleep_ms = 55;
+                            if last_ignore != Some(true) {
+                                let _ = main_win.set_ignore_cursor_events(true);
+                                last_ignore = Some(true);
+                            }
+                            if was_in_zone {
+                                was_in_zone = false;
+                                let _ = hit_app.emit(
+                                    "island://cursor-move",
+                                    json!({ "x": -9999.0, "y": -9999.0, "inZone": false }),
+                                );
+                            }
+                            continue;
+                        }
+
+                        let mut in_zone_now = ov.expanded || ov.has_live_card || ov.modal_open;
                         let should_ignore = if ov.selection_active || ov.modal_open {
+                            next_sleep_ms = 16;
                             false
-                        } else if ov.through_mode {
-                            true
                         } else if let Some((cx, cy, wx, wy, w_px, scale)) =
                             win32_overlay::get_cursor_and_window_pos(raw)
                         {
-                            let win_center_x = wx as f64 + (w_px as f64) / 2.0;
-                            let factor = (ov.scale_pct / 100.0).max(0.5) * scale;
+                            let factor = (ov.scale_pct / 100.0).clamp(0.7, 1.5);
+                            let local_x = (cx - wx) as f64 / scale.max(1.0);
+                            let local_y = (cy - wy) as f64 / scale.max(1.0);
+                            let win_w_logical = (w_px as f64) / scale.max(1.0);
+                            let center_x = win_w_logical / 2.0;
 
-                            if ov.expanded {
-                                let half_w = (800.0 / 2.0 + 16.0) * factor;
-                                let max_h = (448.0 + 18.0) * factor;
-                                let inside = (cx as f64) >= win_center_x - half_w
-                                    && (cx as f64) <= win_center_x + half_w
-                                    && (cy as f64) >= (wy as f64) - 4.0
-                                    && (cy as f64) <= (wy as f64) + max_h;
+                            let zone_half_w = if ov.expanded {
+                                430.0 * factor
+                            } else {
+                                (ov.collapsed_width / 2.0 + 96.0) * factor
+                            };
+                            let zone_max_y = if ov.expanded {
+                                500.0 * factor
+                            } else {
+                                (ov.collapsed_height + 100.0) * factor
+                            };
+                            in_zone_now = (local_x - center_x).abs() <= zone_half_w
+                                && local_y >= -4.0
+                                && local_y <= zone_max_y;
+
+                            next_sleep_ms = if in_zone_now || ov.expanded || ov.has_live_card {
+                                8
+                            } else {
+                                45
+                            };
+
+                            if (cx, cy) != last_cursor_px {
+                                last_cursor_px = (cx, cy);
+                                if in_zone_now || was_in_zone {
+                                    let _ = hit_app.emit(
+                                        "island://cursor-move",
+                                        json!({
+                                            "x": local_x,
+                                            "y": local_y,
+                                            "inZone": in_zone_now
+                                        }),
+                                    );
+                                }
+                            }
+                            was_in_zone = in_zone_now;
+
+                            if ov.through_mode {
+                                true
+                            } else if ov.expanded {
+                                let half_w = (800.0 / 2.0 + 12.0) * factor;
+                                let max_h = (448.0 + 14.0) * factor;
+                                let inside = (local_x - center_x).abs() <= half_w
+                                    && local_y >= -2.0
+                                    && local_y <= max_h;
                                 !inside
                             } else if ov.has_live_card {
-                                let half_w = (ov.collapsed_width.max(360.0) / 2.0 + 14.0) * factor;
-                                let max_h = (ov.collapsed_height + 115.0) * factor;
-                                let inside = (cx as f64) >= win_center_x - half_w
-                                    && (cx as f64) <= win_center_x + half_w
-                                    && (cy as f64) >= (wy as f64) - 4.0
-                                    && (cy as f64) <= (wy as f64) + max_h;
+                                let half_w = (ov.collapsed_width.max(360.0) / 2.0 + 10.0) * factor;
+                                let max_h = (ov.collapsed_height + 18.0) * factor;
+                                let inside = (local_x - center_x).abs() <= half_w
+                                    && local_y >= -2.0
+                                    && local_y <= max_h;
                                 !inside
                             } else {
-                                let half_w = (ov.collapsed_width / 2.0 + 14.0) * factor;
-                                let max_h = (ov.collapsed_height + 16.0) * factor;
-                                let inside = (cx as f64) >= win_center_x - half_w
-                                    && (cx as f64) <= win_center_x + half_w
-                                    && (cy as f64) >= (wy as f64) - 4.0
-                                    && (cy as f64) <= (wy as f64) + max_h;
+                                let half_w = (ov.collapsed_width / 2.0 + 6.0) * factor;
+                                let max_h = (ov.collapsed_height + 6.0) * factor;
+                                let inside = (local_x - center_x).abs() <= half_w
+                                    && local_y >= -2.0
+                                    && local_y <= max_h;
                                 !inside
                             }
                         } else {
+                            next_sleep_ms = 45;
                             continue;
                         };
 
@@ -1646,7 +1911,7 @@ pub fn run() {
                 }
             }
 
-            let open_item = MenuItem::with_id(app, "toggle", "Открыть / Скрыть", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "toggle", "Показать / Скрыть остров", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "Настройки", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Выйти из Island", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])?;
@@ -1655,17 +1920,12 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
+            let tray_ov = overlay.clone();
+            let tray_vis = visibility_gen.clone();
             let _tray = tray_builder
-                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
                     "toggle" => {
-                        if let Some(win) = app_handle.get_webview_window("main") {
-                            let visible = win.is_visible().unwrap_or(true);
-                            if visible {
-                                let _ = win.hide();
-                            } else {
-                                let _ = win.show();
-                            }
-                        }
+                        toggle_island_visibility(app_handle, &tray_ov, &tray_vis, None);
                     }
                     "settings" => {
                         let app_s = app_handle.clone();
@@ -1683,8 +1943,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap_app,
             update_settings,
+            get_system_controls,
             update_system_controls,
+            connect_wifi_network,
+            launch_task_manager,
+            open_bluetooth_settings,
+            open_vpn_settings,
+            get_audio_state,
             update_audio_state,
+            set_audio_session_volume,
             add_clipboard_item,
             pin_clipboard_item,
             delete_clipboard_item,
@@ -1719,6 +1986,8 @@ pub fn run() {
             pick_screen_color,
             set_selection_fullscreen,
             sync_island_window_state,
+            get_hotkey_statuses,
+            set_island_hidden,
             get_system_metrics,
             get_smtc_media,
             get_smtc_sessions,

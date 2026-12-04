@@ -40,7 +40,7 @@ const TAB_ICONS: Record<IslandTabId, React.ComponentType<{ className?: string }>
   controls: SlidersHorizontal,
 };
 
-export const PanelHeader: React.FC<PanelHeaderProps> = ({
+const PanelHeaderInner: React.FC<PanelHeaderProps> = ({
   activeTab,
   enabledTabs,
   shelfCount,
@@ -146,3 +146,5 @@ export const PanelHeader: React.FC<PanelHeaderProps> = ({
     </header>
   );
 };
+
+export const PanelHeader = React.memo(PanelHeaderInner);

@@ -108,6 +108,15 @@ export const bridge = {
     return res.json();
   },
 
+  async getSystemControls(forceRefresh = false): Promise<SystemControlsState> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<SystemControlsState>('get_system_controls', { forceRefresh });
+    }
+    const res = await fetch(`/api/system/controls?refresh=${forceRefresh ? '1' : '0'}`);
+    if (!res.ok) throw new Error('Не удалось получить состояние системы');
+    return res.json();
+  },
+
   async updateControls(patch: Partial<SystemControlsState>): Promise<SystemControlsState> {
     if (isTauriRuntime()) {
       return tauriInvoke<SystemControlsState>('update_system_controls', { patch });
@@ -117,6 +126,66 @@ export const bridge = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => 'Ошибка обновления параметров');
+      throw new Error(msg);
+    }
+    return res.json();
+  },
+
+  async connectWifiNetwork(ssid: string): Promise<SystemControlsState> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<SystemControlsState>('connect_wifi_network', { ssid });
+    }
+    const res = await fetch('/api/system/controls/wifi/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Не удалось подключиться к Wi-Fi');
+    }
+    return res.json();
+  },
+
+  async openTaskManager(): Promise<{
+    ok: boolean;
+    mode: 'tauri' | 'web';
+    hostname?: string;
+    cpuCount?: number;
+    memUsedPct?: number;
+    totalMemGb?: number;
+    uptimeSec?: number;
+    processes?: Array<{ pid: number; name: string; cpu: number; mem: number }>;
+  }> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('launch_task_manager');
+      return { ok: true, mode: 'tauri' };
+    }
+    const res = await fetch('/api/system/task-manager', { method: 'POST' });
+    if (!res.ok) throw new Error('Не удалось открыть Диспетчер задач');
+    return res.json();
+  },
+
+  async openBluetoothSettings(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('open_bluetooth_settings');
+    }
+  },
+
+  async openVpnSettings(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('open_vpn_settings');
+    }
+  },
+
+  async getAudioState(): Promise<AudioState> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<AudioState>('get_audio_state');
+    }
+    const res = await fetch('/api/system/audio');
+    if (!res.ok) throw new Error('Не удалось получить аудиоустройства');
     return res.json();
   },
 
@@ -129,6 +198,23 @@ export const bridge = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => 'Ошибка обновления звука');
+      throw new Error(msg);
+    }
+    return res.json();
+  },
+
+  async setAudioSessionVolume(pid: number, volume: number, muted?: boolean): Promise<AudioState> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<AudioState>('set_audio_session_volume', { pid, volume, muted });
+    }
+    const res = await fetch('/api/system/audio/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid, volume, muted }),
+    });
+    if (!res.ok) throw new Error('Не удалось изменить громкость приложения');
     return res.json();
   },
 
@@ -608,10 +694,11 @@ export const bridge = {
     return tauriInvoke<{ hex: string; rgb: string }>('pick_screen_color', { x, y });
   },
 
-  async setSelectionFullscreen(active: boolean): Promise<void> {
+  async setSelectionFullscreen(active: boolean): Promise<{ originX: number; originY: number; scale: number }> {
     if (isTauriRuntime()) {
-      await tauriInvoke('set_selection_fullscreen', { active });
+      return tauriInvoke<{ originX: number; originY: number; scale: number }>('set_selection_fullscreen', { active });
     }
+    return { originX: 0, originY: 0, scale: 1 };
   },
 
   async syncIslandWindowState(state: {
@@ -650,5 +737,19 @@ export const bridge = {
     if (isTauriRuntime()) {
       await tauriInvoke('execute_power_action', { action });
     }
+  },
+
+  async getHotkeyStatuses(): Promise<Array<{ id: string; keys: string; ok: boolean; error?: string }>> {
+    if (isTauriRuntime()) {
+      return tauriInvoke('get_hotkey_statuses');
+    }
+    return [];
+  },
+
+  async setIslandHidden(hidden: boolean): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<boolean>('set_island_hidden', { hidden });
+    }
+    return hidden;
   },
 };

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CloudRain,
   Sun,
@@ -42,7 +42,6 @@ import { CharacterRenderer } from './CharacterRenderer';
 interface CollapsedPillProps {
   pillState: LivePillStateId;
   settings: IslandSettings;
-  nowTime: Date;
   weather: WeatherForecast | null;
   media: MediaTrackState | null;
   metrics: SystemMetrics;
@@ -55,7 +54,6 @@ interface CollapsedPillProps {
   screenRecording: boolean;
   screenRecordSec: number;
   reaction: CharacterReaction;
-  cursorOffset: { x: number; y: number };
   activeCard: LiveEventCard | null;
   isLightTheme: boolean;
   onExpand: () => void;
@@ -90,10 +88,27 @@ function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export const CollapsedPill: React.FC<CollapsedPillProps> = ({
+const PillClock: React.FC<{ showSeconds: boolean; className?: string }> = React.memo(
+  ({ showSeconds, className = 'text-[13px] font-semibold tracking-tight tabular-nums' }) => {
+    const [clockStr, setClockStr] = useState(() => formatClock(new Date(), showSeconds));
+
+    useEffect(() => {
+      const update = () => {
+        const next = formatClock(new Date(), showSeconds);
+        setClockStr((prev) => (prev === next ? prev : next));
+      };
+      update();
+      const id = window.setInterval(update, 1000);
+      return () => window.clearInterval(id);
+    }, [showSeconds]);
+
+    return <span className={className}>{clockStr}</span>;
+  }
+);
+
+const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
   pillState,
   settings,
-  nowTime,
   weather,
   media,
   metrics,
@@ -106,7 +121,6 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
   screenRecording,
   screenRecordSec,
   reaction,
-  cursorOffset,
   activeCard,
   isLightTheme,
   onExpand,
@@ -118,7 +132,6 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
   onCardMouseLeave,
   onFilesDropped,
 }) => {
-  const clockStr = formatClock(nowTime, settings.showSeconds);
   const tempStr = weather ? `${weather.currentTempC}°` : '0°';
 
   const basePillCls = isLightTheme
@@ -275,7 +288,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
       {pillState === 'liquid_default' && (
         <>
           <WeatherMiniIcon code={weather?.conditionCode} />
-          <span className="text-[13px] font-semibold tracking-tight tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} />
           <span className="text-[13px] font-medium tabular-nums opacity-90">{tempStr}</span>
         </>
       )}
@@ -284,7 +297,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
       {pillState === 'clock_battery' && (
         <>
           <WeatherMiniIcon code={weather?.conditionCode} />
-          <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
           <span className="inline-flex items-center gap-1 text-[12px] font-medium tabular-nums">
             <BatteryCharging className="w-3.5 h-3.5 text-[#22C55E]" />
             {metrics.batteryPct}%
@@ -311,7 +324,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
             <span className="text-[12.5px] font-medium max-w-[140px] truncate">{media.title}</span>
           ) : (
             <>
-              <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+              <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
               <WeatherMiniIcon code={weather?.conditionCode} />
               <span className="text-[12.5px] font-medium tabular-nums">{tempStr}</span>
             </>
@@ -320,9 +333,9 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
             {[0.65, 1, 0.5, 0.85].map((h, i) => (
               <span
                 key={i}
-                className="w-[2.5px] rounded-full transition-all duration-150"
+                className="w-[2.5px] h-3.5 rounded-full transition-transform duration-150 origin-bottom"
                 style={{
-                  height: media.isPlaying ? `${Math.round(h * 14)}px` : '4px',
+                  transform: `scaleY(${media.isPlaying ? h : 0.28})`,
                   backgroundColor: media.accentColor || '#E11D64',
                 }}
               />
@@ -335,7 +348,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
       {pillState === 'system_load' && (
         <>
           <WeatherMiniIcon code={weather?.conditionCode} />
-          <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
           <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[#858EA3]">
             <Cpu className="w-3 h-3 text-[#6E87FF]" />
             {metrics.cpuPct}%
@@ -352,7 +365,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
             <ArrowDown className="w-3 h-3" />
             {metrics.netDownMbps.toFixed(1)}M
           </span>
-          {metrics.headphonePct !== null && (
+          {metrics.headphonePct != null && (
             <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[#858EA3]">
               <Headphones className="w-3 h-3" />
               {metrics.headphonePct}%
@@ -384,7 +397,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
           <span className="text-[13px] font-semibold tabular-nums text-[#F5A623]">
             {formatDuration(timer.remainingSec)}
           </span>
-          <span className="text-[13px] font-medium tabular-nums opacity-80">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-medium tabular-nums opacity-80" />
           <span className="text-[12.5px] tabular-nums opacity-70">{tempStr}</span>
         </>
       )}
@@ -393,7 +406,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
       {pillState === 'privacy_mic_cam' && (
         <>
           <WeatherMiniIcon code={weather?.conditionCode} />
-          <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
           <div className="flex items-center gap-1.5">
             {metrics.camInUse && <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E]" title="Камера активна" />}
             {metrics.micInUse && <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B]" title="Микрофон активен" />}
@@ -413,8 +426,8 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
             {[0.4, 0.85, 1, 0.65, 0.5].map((k, idx) => (
               <span
                 key={idx}
-                className="w-[2.5px] rounded-full bg-[#EF4444] transition-all duration-75"
-                style={{ height: `${Math.max(4, Math.round((4 + voiceRms * 12) * k))}px` }}
+                className="w-[2.5px] h-4 rounded-full bg-[#EF4444] transition-transform duration-75"
+                style={{ transform: `scaleY(${Math.max(0.25, Math.min(1, ((4 + voiceRms * 12) * k) / 16))})` }}
               />
             ))}
           </div>
@@ -487,7 +500,7 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
             <Inbox className="w-3.5 h-3.5 text-[#6E87FF]" />
             {shelfCount}
           </span>
-          <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
           <span className="text-[12.5px] tabular-nums opacity-90">{tempStr}</span>
         </>
       )}
@@ -498,11 +511,10 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
           <CharacterRenderer
             character={settings.character}
             reaction={reaction}
-            cursorOffset={cursorOffset}
             scale={settings.characterScale}
             accentColor={media?.accentColor || settings.accentColor}
           />
-          <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
           <WeatherMiniIcon code={weather?.conditionCode} />
           <span className="text-[12.5px] tabular-nums opacity-90">{tempStr}</span>
         </>
@@ -514,14 +526,15 @@ export const CollapsedPill: React.FC<CollapsedPillProps> = ({
           <CharacterRenderer
             character={settings.character !== 'liquid' && settings.character !== 'none' ? settings.character : 'snowman'}
             reaction={reaction}
-            cursorOffset={cursorOffset}
             scale={settings.characterScale}
           />
           <WeatherMiniIcon code={weather?.conditionCode} />
-          <span className="text-[13px] font-semibold tabular-nums">{clockStr}</span>
+          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-semibold tabular-nums" />
           <span className="text-[12.5px] tabular-nums opacity-90">{tempStr}</span>
         </>
       )}
     </div>
   );
 };
+
+export const CollapsedPill = React.memo(CollapsedPillInner);
