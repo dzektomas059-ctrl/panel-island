@@ -1023,7 +1023,10 @@ pub fn start_smtc_event_listener(notify: Arc<tokio::sync::Notify>) {
         .spawn(move || {
             use windows::core::Interface;
             use windows::Foundation::{IAsyncInfo, TypedEventHandler};
-            use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+            use windows::Media::Control::{
+                GlobalSystemMediaTransportControlsSession,
+                GlobalSystemMediaTransportControlsSessionManager,
+            };
             use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
             unsafe {
@@ -1071,7 +1074,12 @@ pub fn start_smtc_event_listener(notify: Arc<tokio::sync::Notify>) {
                 Ok(())
             }));
 
-            let mut attached = Vec::new();
+            let mut attached: Vec<(
+                GlobalSystemMediaTransportControlsSession,
+                Option<_>,
+                Option<_>,
+                Option<_>,
+            )> = Vec::new();
 
             loop {
                 while !rebind_needed.swap(false, Ordering::AcqRel) {
