@@ -26,9 +26,15 @@ import {
   projectMediaPosition,
   filterInstalledApps,
   inferShortcutIconKey,
+  classifyWallpaperExtension,
+  filterWallpapers,
+  computeAccordionCardMetrics,
+  computeAccordionLayout,
+  snapCarouselIndex,
+  mergeMissingHotkeys,
 } from './pureLogic';
 import { resolveLocale } from '../i18n/translations';
-import type { AudioState, IslandSettings, SystemControlsState } from '../types/island';
+import type { AudioState, IslandSettings, SystemControlsState, WallpaperItem } from '../types/island';
 
 test('switchKeyboardLayout converts QWERTY mistyped Russian and back', () => {
   assert.equal(switchKeyboardLayout('ghbdtn'), 'привет');
@@ -373,5 +379,124 @@ test('inferShortcutIconKey selects matching icons for apps, folders, and URLs', 
   assert.equal(inferShortcutIconKey('VS Code', 'C:\\Code.exe', 'app'), 'code');
   assert.equal(inferShortcutIconKey('LuminaGlass', 'C:\\LuminaGlass.exe', 'app'), 'app');
 });
+
+test('classifyWallpaperExtension identifies static pictures, live videos, and unsupported files', () => {
+  assert.equal(classifyWallpaperExtension('sunset.JPG'), 'picture');
+  assert.equal(classifyWallpaperExtension('abstract.webp'), 'picture');
+  assert.equal(classifyWallpaperExtension('bg.bmp'), 'picture');
+  assert.equal(classifyWallpaperExtension('aurora.mp4'), 'live');
+  assert.equal(classifyWallpaperExtension('cyber.WEBM'), 'live');
+  assert.equal(classifyWallpaperExtension('notes.txt'), null);
+  assert.equal(classifyWallpaperExtension('archive.zip'), null);
+});
+
+test('filterWallpapers filters by kind and search query', () => {
+  const items: WallpaperItem[] = [
+    {
+      id: 'w1',
+      name: 'Neon Night',
+      fileName: 'Neon Night.mp4',
+      path: 'C:\\Wallpapers\\Neon Night.mp4',
+      kind: 'live',
+      ext: 'MP4',
+      sizeBytes: 12_000_000,
+      modifiedAt: 200,
+      thumbUrl: '/api/wallpaper/thumb/w1',
+      mediaUrl: '/api/wallpaper/media/w1',
+    },
+    {
+      id: 'w2',
+      name: 'Alpine Ridge',
+      fileName: 'Alpine Ridge.webp',
+      path: 'C:\\Wallpapers\\Alpine Ridge.webp',
+      kind: 'picture',
+      ext: 'WEBP',
+      sizeBytes: 2_000_000,
+      modifiedAt: 100,
+      thumbUrl: '/api/wallpaper/thumb/w2',
+      mediaUrl: '/api/wallpaper/media/w2',
+    },
+  ];
+  assert.equal(filterWallpapers(items, 'all', '').length, 2);
+  assert.deepEqual(
+    filterWallpapers(items, 'live', '').map((i) => i.id),
+    ['w1']
+  );
+  assert.deepEqual(
+    filterWallpapers(items, 'all', 'webp').map((i) => i.id),
+    ['w2']
+  );
+  assert.deepEqual(
+    filterWallpapers(items, 'picture', 'neon').map((i) => i.id),
+    []
+  );
+});
+
+test('computeAccordionCardMetrics compresses card width monotonically across distance breakpoints', () => {
+  const m0 = computeAccordionCardMetrics(0);
+  const mHalf = computeAccordionCardMetrics(0.5);
+  const m1 = computeAccordionCardMetrics(1);
+  const m2 = computeAccordionCardMetrics(2);
+  const m3 = computeAccordionCardMetrics(3);
+  const m6 = computeAccordionCardMetrics(6);
+
+  assert.equal(m0.width, 460);
+  assert.equal(m0.height, 270);
+  assert.equal(m0.brightness, 1);
+
+  assert.equal(m1.width, 160);
+  assert.equal(m2.width, 64);
+  assert.equal(m3.width, 38);
+  assert.equal(m6.width, 38);
+
+  assert.ok(mHalf.width < m0.width && mHalf.width > m1.width);
+  assert.equal(Math.round(mHalf.width), 310);
+});
+
+test('computeAccordionLayout centers active card, preserves exact gaps, and virtualizes large collections', () => {
+  const layoutAt5 = computeAccordionLayout(320, 5, { gap: 10, overscan: 5 });
+  assert.equal(layoutAt5.length, 11);
+  assert.equal(layoutAt5[0].index, 0);
+  assert.equal(layoutAt5[layoutAt5.length - 1].index, 10);
+
+  const centerCard = layoutAt5.find((c) => c.index === 5)!;
+  assert.ok(Math.abs(centerCard.centerX) < 1e-6);
+  assert.equal(centerCard.width, 460);
+
+  for (let i = 0; i < layoutAt5.length - 1; i++) {
+    const rightEdge = layoutAt5[i].leftX + layoutAt5[i].width;
+    const nextLeft = layoutAt5[i + 1].leftX;
+    assert.ok(Math.abs(nextLeft - rightEdge - 10) < 1e-6);
+  }
+
+  // Sliding past the overscan boundary preserves relative spacing without jumps
+  const beforeSlide = computeAccordionLayout(320, 5.49, { gap: 10, overscan: 5 }).find((c) => c.index === 5)!;
+  const afterSlide = computeAccordionLayout(320, 5.51, { gap: 10, overscan: 5 }).find((c) => c.index === 5)!;
+  assert.ok(Math.abs(beforeSlide.centerX - afterSlide.centerX) < 15);
+});
+
+test('snapCarouselIndex applies inertia safely and clamps bounds', () => {
+  assert.equal(snapCarouselIndex(4.2, 0.1, 10), 4);
+  assert.equal(snapCarouselIndex(4.6, 0.1, 10), 5);
+  assert.equal(snapCarouselIndex(4.1, 8.0, 10), 5);
+  assert.equal(snapCarouselIndex(9.4, 15.0, 10), 9);
+  assert.equal(snapCarouselIndex(0.2, -12.0, 10), 0);
+  assert.equal(snapCarouselIndex(0, 0, 0), 0);
+});
+
+test('mergeMissingHotkeys appends new defaults without overwriting user bindings', () => {
+  const existing = [{ id: 'toggle_island', action: 'Toggle', keys: 'Ctrl+Alt+Z' }];
+  const defaults = [
+    { id: 'toggle_island', action: 'Default', keys: 'Ctrl+Alt+Space' },
+    { id: 'wallpaper_picker', action: 'Сменить обои', keys: 'Ctrl+Alt+W' },
+  ];
+  const merged = mergeMissingHotkeys(existing, defaults);
+  assert.deepEqual(merged, [
+    { id: 'toggle_island', action: 'Toggle', keys: 'Ctrl+Alt+Z' },
+    { id: 'wallpaper_picker', action: 'Сменить обои', keys: 'Ctrl+Alt+W' },
+  ]);
+});
+
+
 
 

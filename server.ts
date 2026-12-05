@@ -17,10 +17,114 @@ const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SHELF_DIR = path.join(DATA_DIR, 'shelf');
 const CLIPBOARD_DIR = path.join(DATA_DIR, 'clipboard');
+const WALLPAPERS_DIR = path.join(DATA_DIR, 'wallpapers');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(SHELF_DIR, { recursive: true });
 fs.mkdirSync(CLIPBOARD_DIR, { recursive: true });
+fs.mkdirSync(WALLPAPERS_DIR, { recursive: true });
+
+try {
+  if (fs.readdirSync(WALLPAPERS_DIR).length === 0) {
+    const sampleBackdrop = path.resolve(process.cwd(), 'src/assets/images/desktop_silk_backdrop_1796304959777.jpg');
+    if (fs.existsSync(sampleBackdrop)) {
+      fs.copyFileSync(sampleBackdrop, path.join(WALLPAPERS_DIR, 'desktop_silk_backdrop.jpg'));
+    }
+  }
+} catch {
+  // Ignore sample seed errors
+}
+
+const wallpaperRegistry = new Map<string, string>();
+
+function classifyWallpaperExt(ext: string): 'picture' | 'live' | null {
+  const clean = ext.trim().replace(/^\./, '').toLowerCase();
+  if (['jpg', 'jpeg', 'png', 'webp', 'bmp'].includes(clean)) return 'picture';
+  if (['mp4', 'webm'].includes(clean)) return 'live';
+  return null;
+}
+
+function computeWallpaperId(filePath: string): string {
+  return crypto.createHash('sha256').update(filePath).digest('hex').slice(0, 32);
+}
+
+function dirHasWallpapers(dir: string): boolean {
+  try {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return false;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && classifyWallpaperExt(path.extname(entry.name))) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function resolveWallpaperFolder(overrideFolder?: string, savedFolder?: string): string {
+  if (overrideFolder && overrideFolder.trim()) {
+    return path.resolve(overrideFolder.trim());
+  }
+  if (savedFolder && savedFolder.trim()) {
+    const resolved = path.resolve(savedFolder.trim());
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+      return resolved;
+    }
+  }
+  const picturesWallpapers = path.join(os.homedir(), 'Pictures', 'Wallpapers');
+  const pictures = path.join(os.homedir(), 'Pictures');
+  if (dirHasWallpapers(picturesWallpapers)) return picturesWallpapers;
+  if (dirHasWallpapers(pictures)) return pictures;
+  return WALLPAPERS_DIR;
+}
+
+function scanWallpapersInDir(folder: string) {
+  const items: Array<{
+    id: string;
+    name: string;
+    fileName: string;
+    path: string;
+    kind: 'picture' | 'live';
+    ext: string;
+    sizeBytes: number;
+    modifiedAt: number;
+    thumbUrl: string;
+    mediaUrl: string;
+  }> = [];
+
+  try {
+    if (fs.existsSync(folder) && fs.statSync(folder).isDirectory()) {
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const extRaw = path.extname(entry.name).replace(/^\./, '');
+        const kind = classifyWallpaperExt(extRaw);
+        if (!kind) continue;
+        const fullPath = path.join(folder, entry.name);
+        const stat = fs.statSync(fullPath);
+        const id = computeWallpaperId(fullPath);
+        wallpaperRegistry.set(id, fullPath);
+        items.push({
+          id,
+          name: path.basename(entry.name, path.extname(entry.name)),
+          fileName: entry.name,
+          path: fullPath,
+          kind,
+          ext: extRaw.toUpperCase(),
+          sizeBytes: stat.size,
+          modifiedAt: Math.round(stat.mtimeMs),
+          thumbUrl: `/api/wallpaper/thumb/${id}`,
+          mediaUrl: `/api/wallpaper/media/${id}`,
+        });
+      }
+    }
+  } catch {
+    // Ignore unreadable folder
+  }
+
+  items.sort((a, b) => b.modifiedAt - a.modifiedAt || a.name.localeCompare(b.name));
+  return { folder, items };
+}
 
 const db = new DatabaseSync(path.join(DATA_DIR, 'island.db'));
 
@@ -193,13 +297,22 @@ const DEFAULT_SETTINGS = {
     { id: 'screen_record', action: 'Запись экрана', keys: 'Ctrl+Alt+R' },
     { id: 'plain_paste', action: 'Вставить чистый текст', keys: 'Ctrl+Alt+Shift+V' },
     { id: 'mic_mute', action: 'Микрофон вкл/выкл', keys: 'Ctrl+Alt+M' },
+    { id: 'wallpaper_picker', action: 'Сменить обои', keys: 'Ctrl+Alt+W' },
   ],
 };
 
 function seedInitialData(): void {
-  const settings = getKv('settings', null);
+  const settings = getKv<any>('settings', null);
   if (!settings) {
     setKv('settings', DEFAULT_SETTINGS);
+  } else if (Array.isArray(settings.hotkeys) && !settings.hotkeys.some((h: any) => h?.id === 'wallpaper_picker')) {
+    setKv('settings', {
+      ...settings,
+      hotkeys: [
+        ...settings.hotkeys,
+        { id: 'wallpaper_picker', action: 'Сменить обои', keys: 'Ctrl+Alt+W' },
+      ],
+    });
   }
 
   const controls = getKv('system_controls', null);
@@ -1592,6 +1705,129 @@ async function startServer() {
     } catch (err: any) {
       res.status(502).json({ ok: false, currentVersion: '1.2.14', error: err?.message || 'Check failed' });
     }
+  });
+
+  // Wallpapers (Web dev fallback)
+  app.get('/api/wallpapers', (req, res) => {
+    const settings = getKv<any>('settings', DEFAULT_SETTINGS);
+    const override = typeof req.query.folder === 'string' ? req.query.folder : undefined;
+    const folder = resolveWallpaperFolder(override, settings.wallpaperFolder);
+    res.json(scanWallpapersInDir(folder));
+  });
+
+  app.post('/api/wallpapers/folder', (req, res) => {
+    const folderRaw = typeof req.body?.folder === 'string' ? req.body.folder.trim() : '';
+    if (!folderRaw) {
+      res.json(null);
+      return;
+    }
+    const resolved = path.resolve(folderRaw);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      res.status(400).json({ error: 'Папка не найдена' });
+      return;
+    }
+    const current = getKv<any>('settings', DEFAULT_SETTINGS);
+    setKv('settings', { ...current, wallpaperFolder: resolved });
+    res.json(scanWallpapersInDir(resolved));
+  });
+
+  app.get('/api/wallpaper/thumb/:id', (req, res) => {
+    const id = req.params.id;
+    if (!/^[a-f0-9]{32}$/i.test(id)) {
+      res.status(400).send('Invalid wallpaper id');
+      return;
+    }
+    const filePath = wallpaperRegistry.get(id);
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const kind = classifyWallpaperExt(path.extname(filePath));
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (kind === 'picture') {
+      res.sendFile(filePath);
+      return;
+    }
+    res.type('image/svg+xml').send(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#131926"/><stop offset="100%" stop-color="#283B66"/></linearGradient></defs><rect width="480" height="270" fill="url(#g)"/><polygon points="218,104 274,135 218,166" fill="#F2F5FB" fill-opacity="0.82"/></svg>'
+    );
+  });
+
+  app.get('/api/wallpaper/media/:id', (req, res) => {
+    const id = req.params.id;
+    if (!/^[a-f0-9]{32}$/i.test(id)) {
+      res.status(400).send('Invalid wallpaper id');
+      return;
+    }
+    const filePath = wallpaperRegistry.get(id);
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.sendFile(filePath);
+  });
+
+  app.get('/api/wallpapers/monitors', (_req, res) => {
+    res.json([
+      {
+        index: 0,
+        id: 'primary',
+        name: 'Монитор 1',
+        width: 1920,
+        height: 1080,
+        isPrimary: true,
+      },
+    ]);
+  });
+
+  app.post('/api/wallpapers/apply', (req, res) => {
+    const filePathRaw = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    const requestedKind = req.body?.kind === 'live' ? 'live' : 'picture';
+    const monitorIndex = typeof req.body?.monitorIndex === 'number' ? req.body.monitorIndex : null;
+    const syncAccent = Boolean(req.body?.syncAccent);
+
+    if (!filePathRaw || !fs.existsSync(filePathRaw)) {
+      res.status(404).json({ error: 'Файл обоев не найден' });
+      return;
+    }
+    const detected = classifyWallpaperExt(path.extname(filePathRaw));
+    if (!detected) {
+      res.status(400).json({ error: 'Неподдерживаемый формат обоев' });
+      return;
+    }
+    const kind = requestedKind === detected ? requestedKind : detected;
+    const id = computeWallpaperId(filePathRaw);
+    wallpaperRegistry.set(id, filePathRaw);
+
+    let accentColor: string | null = null;
+    if (syncAccent) {
+      const palette = ['#6E87FF', '#58D1FF', '#A78BFA', '#34D399', '#F472B6', '#F59E0B'];
+      const hashByte = crypto.createHash('md5').update(filePathRaw).digest()[0];
+      accentColor = palette[hashByte % palette.length];
+    }
+
+    const current = getKv<any>('settings', DEFAULT_SETTINGS);
+    const updated = {
+      ...current,
+      activeWallpaperPath: filePathRaw,
+      activeWallpaperKind: kind,
+      wallpaperMonitorIndex: monitorIndex,
+      ...(accentColor ? { accentColor } : {}),
+    };
+    setKv('settings', updated);
+    res.json({ ok: true, kind, path: filePathRaw, accentColor });
+  });
+
+  app.post('/api/wallpapers/stop-live', (_req, res) => {
+    const current = getKv<any>('settings', DEFAULT_SETTINGS);
+    if (current.activeWallpaperKind === 'live') {
+      setKv('settings', {
+        ...current,
+        activeWallpaperPath: null,
+        activeWallpaperKind: null,
+      });
+    }
+    res.json({ ok: true });
   });
 
   // Mount Vite or static dist

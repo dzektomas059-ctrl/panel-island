@@ -29,6 +29,7 @@ import {
   applySettingsPatch,
   computeIslandHitAndPull,
   formatUptimeLabel,
+  mergeMissingHotkeys,
   mergeUniqueById,
   resolveActivePillState,
   shallowEqualMedia,
@@ -52,6 +53,7 @@ import { WeatherTab } from './components/tabs/WeatherTab';
 import { ControlsTab } from './components/tabs/ControlsTab';
 import { CommandBar } from './components/CommandBar';
 import { ScreenOverlay } from './components/ScreenOverlay';
+import { WallpaperOverlay } from './components/WallpaperOverlay';
 import { SettingsModal } from './components/SettingsModal';
 
 const DEFAULT_MEDIA: MediaTrackState = {
@@ -215,6 +217,7 @@ const FALLBACK_SETTINGS: IslandSettings = {
     { id: 'screen_record', action: 'Запись экрана', keys: 'Ctrl+Alt+R' },
     { id: 'plain_paste', action: 'Вставить чистый текст', keys: 'Ctrl+Alt+Shift+V' },
     { id: 'mic_mute', action: 'Микрофон вкл/выкл', keys: 'Ctrl+Alt+M' },
+    { id: 'wallpaper_picker', action: 'Сменить обои', keys: 'Ctrl+Alt+W' },
   ],
 };
 
@@ -256,6 +259,7 @@ export default function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(initialSectionParam);
   const [commandOpen, setCommandOpen] = useState(false);
   const [overlayMode, setOverlayMode] = useState<SelectionOverlayMode | null>(null);
+  const [wallpaperOpen, setWallpaperOpen] = useState(false);
 
   const [settings, setSettings] = useState<IslandSettings | null>(null);
   const [controls, setControls] = useState<SystemControlsState | null>(null);
@@ -376,7 +380,7 @@ export default function App() {
     throughMode: Boolean(settings?.throughMode),
     hoverOpenDelayMs: settings?.hoverOpenDelayMs ?? 105,
     scalePct: settings?.scalePct ?? 100,
-    modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData),
+    modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData) || wallpaperOpen,
     hasActiveCard: Boolean(activeCard),
   };
 
@@ -418,7 +422,11 @@ export default function App() {
       .bootstrap()
       .then((data) => {
         if (!mounted) return;
-        setSettings(data.settings || FALLBACK_SETTINGS);
+        const rawSettings = data.settings || FALLBACK_SETTINGS;
+        setSettings({
+          ...rawSettings,
+          hotkeys: mergeMissingHotkeys(rawSettings.hotkeys, FALLBACK_SETTINGS.hotkeys),
+        });
         setControls(data.controls || FALLBACK_CONTROLS);
         setAudio(data.audio || FALLBACK_AUDIO);
         const now = Date.now();
@@ -1399,7 +1407,17 @@ export default function App() {
     clearTimersRef.current();
     setPinned(false);
     setExpanded(false);
+    setWallpaperOpen(false);
     setOverlayMode(mode);
+  }, []);
+
+  const openWallpaperGallery = useCallback(() => {
+    clearTimersRef.current();
+    setPinned(false);
+    setExpanded(false);
+    setCommandOpen(false);
+    setOverlayMode(null);
+    setWallpaperOpen(true);
   }, []);
 
   const toggleScreenRecord = useCallback(async () => {
@@ -1569,11 +1587,26 @@ export default function App() {
             showToast(audio.micMuted ? 'Микрофон включён' : 'Микрофон выключен');
           }
           break;
+        case 'wallpaper_picker':
+          setIslandHidden(false);
+          openWallpaperGallery();
+          break;
         default:
           break;
       }
     },
-    [audio, handleCleanClipboard, handleFullscreenShot, isTauri, openOverlayClean, showToast, toggleScreenRecord, toggleVoiceDictation, updateAudio]
+    [
+      audio,
+      handleCleanClipboard,
+      handleFullscreenShot,
+      isTauri,
+      openOverlayClean,
+      openWallpaperGallery,
+      showToast,
+      toggleScreenRecord,
+      toggleVoiceDictation,
+      updateAudio,
+    ]
   );
 
   // Tauri real-time event subscriptions (clipboard, phone share, downloads, voice RMS, settings sync, global hotkeys)
@@ -1592,7 +1625,10 @@ export default function App() {
 
         await Promise.all([
           reg<IslandSettings>('island://settings-updated', (next) => {
-            setSettings(next);
+            setSettings({
+              ...next,
+              hotkeys: mergeMissingHotkeys(next.hotkeys, FALLBACK_SETTINGS.hotkeys),
+            });
           }),
           reg<SystemControlsState>('island://controls-updated', (nextControls) => {
             if (nextControls && typeof nextControls.windowsDarkTheme === 'boolean') {
@@ -1726,6 +1762,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (isSettingsWindow) {
           bridge.closeLazySettingsWindow().catch(() => {});
+        } else if (wallpaperOpen) {
+          setWallpaperOpen(false);
         } else if (overlayMode) {
           setOverlayMode(null);
         } else if (taskMgrData) {
@@ -1758,7 +1796,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [commandOpen, dispatchActionById, expanded, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen]);
+  }, [commandOpen, dispatchActionById, expanded, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen, wallpaperOpen]);
 
   const activePillState = useMemo(
     () =>
@@ -1885,7 +1923,7 @@ export default function App() {
     bridge
       .syncIslandWindowState({
         expanded,
-        modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData),
+        modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData) || wallpaperOpen,
         throughMode: settings.throughMode,
         hasLiveCard: Boolean(activeCard),
         collapsedWidth,
@@ -1905,12 +1943,13 @@ export default function App() {
     settings,
     settingsOpen,
     taskMgrData,
+    wallpaperOpen,
   ]);
 
-  // Allow keyboard input when CommandBar or editable inputs inside expanded Island are active
+  // Allow keyboard input when CommandBar, WallpaperOverlay, or editable inputs inside expanded Island are active
   useEffect(() => {
     if (!isTauri || isSettingsWindow) return;
-    if (commandOpen) {
+    if (commandOpen || wallpaperOpen) {
       bridge.setWindowInteractiveFocus(true).catch(() => {});
     } else if (!expanded && !overlayMode) {
       bridge.setWindowInteractiveFocus(false).catch(() => {});
@@ -1923,7 +1962,7 @@ export default function App() {
     };
     window.addEventListener('focusin', onFocusIn);
     return () => window.removeEventListener('focusin', onFocusIn);
-  }, [commandOpen, expanded, isSettingsWindow, isTauri, overlayMode]);
+  }, [commandOpen, expanded, isSettingsWindow, isTauri, overlayMode, wallpaperOpen]);
 
   if (!loaded || !settings || !controls || !audio || !activeCity) {
     if (isSettingsWindow) {
@@ -2014,7 +2053,8 @@ export default function App() {
       !screenRecording &&
       !commandOpen &&
       !settingsOpen &&
-      !overlayMode
+      !overlayMode &&
+      !wallpaperOpen
   );
 
   return (
@@ -2124,6 +2164,7 @@ export default function App() {
               isLightTheme={isLightTheme}
               t={t}
               onSelectTab={setActiveTab}
+              onOpenWallpapers={openWallpaperGallery}
               onToggleVoice={toggleVoiceDictation}
               onTogglePin={handleTogglePin}
               onOpenSettings={handleOpenSettingsGeneral}
@@ -2329,6 +2370,7 @@ export default function App() {
                     }}
                     onToggleAutoStart={(enabled) => updateSettings({ autoStart: enabled })}
                     onOpenAutostartTab={() => openSettings('autostart')}
+                    onOpenWallpapers={openWallpaperGallery}
                     onNotify={showToast}
                   />
                 </div>
@@ -2390,6 +2432,7 @@ export default function App() {
           showToast('Экран заблокирован');
         }}
         onOpenTaskManager={handleOpenTaskManager}
+        onOpenWallpapers={openWallpaperGallery}
       />
 
       {/* Web Preview Task Manager Snapshot Modal (Tauri launches native taskmgr.exe directly) */}
@@ -2505,6 +2548,16 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Interactive Wallpaper Switcher Gallery Overlay */}
+      <WallpaperOverlay
+        open={wallpaperOpen}
+        settings={settings}
+        t={t}
+        onClose={() => setWallpaperOpen(false)}
+        onUpdateSettings={updateSettings}
+        onNotify={showToast}
+      />
 
       {/* Lazy Settings Window in Web Preview (in Tauri opens standalone native window) */}
       {!isTauri && settingsOpen && (

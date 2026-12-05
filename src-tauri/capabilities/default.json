@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default Island permissions",
-  "windows": ["main", "settings", "selection"],
+  "windows": ["main", "settings", "selection", "wallpaper-live"],
   "permissions": [
     "core:default",
     "core:window:allow-close",

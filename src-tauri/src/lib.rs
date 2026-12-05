@@ -6,6 +6,7 @@ mod hotkeys_ai;
 mod media_audio;
 mod storage;
 mod system_controls;
+mod wallpaper;
 mod win32_overlay;
 
 use serde_json::{json, Value};
@@ -85,6 +86,7 @@ struct AppState {
     smtc_notify: Arc<tokio::sync::Notify>,
     clipboard_ignored_apps: Arc<tokio::sync::RwLock<Vec<String>>>,
     hotkey_statuses: Arc<Mutex<Vec<Value>>>,
+    wallpaper: Arc<wallpaper::WallpaperState>,
 }
 
 async fn run_blocking_timeout<T, F>(timeout_ms: u64, f: F) -> Result<T, String>
@@ -153,7 +155,8 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
         { "id": "color_picker", "action": "Пипетка", "keys": "Ctrl+Alt+C" },
         { "id": "screen_record", "action": "Запись экрана", "keys": "Ctrl+Alt+R" },
         { "id": "plain_paste", "action": "Вставить чистый текст", "keys": "Ctrl+Alt+Shift+V" },
-        { "id": "mic_mute", "action": "Микрофон вкл/выкл", "keys": "Ctrl+Alt+M" }
+        { "id": "mic_mute", "action": "Микрофон вкл/выкл", "keys": "Ctrl+Alt+M" },
+        { "id": "wallpaper_picker", "action": "Сменить обои", "keys": "Ctrl+Alt+W" }
     ]);
 
     json!({
@@ -270,6 +273,24 @@ fn load_and_migrate_settings(storage: &storage::AppStorage, autostart: bool) -> 
             }
         }
         let _ = storage.set_kv("migrated_overlay_v3", "1");
+        dirty = true;
+    }
+    if storage.get_kv("migrated_wallpaper_hotkey_v4").as_deref() != Some("1") {
+        if let Some(obj) = settings.as_object_mut() {
+            if let Some(arr) = obj.get_mut("hotkeys").and_then(|v| v.as_array_mut()) {
+                let exists = arr
+                    .iter()
+                    .any(|e| e.get("id").and_then(|v| v.as_str()) == Some("wallpaper_picker"));
+                if !exists {
+                    arr.push(json!({
+                        "id": "wallpaper_picker",
+                        "action": "Сменить обои",
+                        "keys": "Ctrl+Alt+W"
+                    }));
+                }
+            }
+        }
+        let _ = storage.set_kv("migrated_wallpaper_hotkey_v4", "1");
         dirty = true;
     }
     if dirty {
@@ -1739,6 +1760,8 @@ async fn close_settings_window(app: AppHandle) -> Result<(), String> {
 }
 
 fn cleanup_overlay_on_exit(app: &AppHandle) {
+    let wp = app.state::<AppState>().wallpaper.clone();
+    wallpaper::destroy_live_wallpaper_blocking_on_exit(app, &wp);
     let app_c = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_c.get_webview_window("main") {
@@ -1750,7 +1773,8 @@ fn cleanup_overlay_on_exit(app: &AppHandle) {
 }
 
 #[tauri::command]
-async fn quit_app(app: AppHandle) -> Result<(), String> {
+async fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    wallpaper::destroy_live_wallpaper_async_on_exit(&app, &state.wallpaper).await;
     cleanup_overlay_on_exit(&app);
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     app.exit(0);
@@ -1764,6 +1788,219 @@ async fn list_clipboard_records(
 ) -> Result<Vec<storage::ClipboardRecord>, String> {
     let storage = state.storage.clone();
     run_blocking_timeout(1500, move || Ok(storage.list_clipboard(limit))).await
+}
+
+#[tauri::command]
+async fn list_wallpapers(
+    state: State<'_, AppState>,
+    folder: Option<String>,
+) -> Result<wallpaper::WallpaperListResponse, String> {
+    let storage = state.storage.clone();
+    let wp = state.wallpaper.clone();
+    let port = get_phone_server_port(&state.phone_share);
+    run_blocking_timeout(6000, move || {
+        let settings = load_kv_json(&storage, "settings", default_settings_json(false));
+        let saved_folder = settings
+            .get("wallpaperFolder")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let resolved = wallpaper::resolve_wallpaper_folder(
+            folder.as_deref(),
+            saved_folder.as_deref(),
+        );
+        Ok(wallpaper::scan_wallpapers_in_folder(&wp, &resolved, port))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_wallpaper_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<wallpaper::WallpaperListResponse>, String> {
+    let chosen = tokio::task::spawn_blocking(wallpaper::pick_wallpaper_folder_dialog)
+        .await
+        .map_err(|e| e.to_string())??;
+    let Some(folder_path) = chosen else {
+        return Ok(None);
+    };
+
+    let storage = state.storage.clone();
+    let wp = state.wallpaper.clone();
+    let port = get_phone_server_port(&state.phone_share);
+    let folder_c = folder_path.clone();
+
+    let (updated_settings, list) = run_blocking_timeout(6000, move || {
+        let autostart = win32_overlay::get_windows_autostart();
+        let mut settings = load_and_migrate_settings(&storage, autostart);
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert("wallpaperFolder".into(), Value::String(folder_c.clone()));
+        }
+        storage.set_kv("settings", &settings.to_string())?;
+        let resp = wallpaper::scan_wallpapers_in_folder(
+            &wp,
+            std::path::Path::new(&folder_c),
+            port,
+        );
+        Ok((settings, resp))
+    })
+    .await?;
+
+    let _ = app.emit("island://settings-updated", &updated_settings);
+    Ok(Some(list))
+}
+
+#[tauri::command]
+async fn get_wallpaper_monitors() -> Result<Vec<wallpaper::WallpaperMonitorInfo>, String> {
+    run_blocking_timeout(3000, wallpaper::enumerate_wallpaper_monitors).await
+}
+
+#[tauri::command]
+async fn apply_wallpaper(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    kind: String,
+    monitor_index: Option<usize>,
+    sync_accent: Option<bool>,
+) -> Result<wallpaper::ApplyWallpaperResult, String> {
+    let src_path = std::path::PathBuf::from(path.trim());
+    if !src_path.is_file() {
+        return Err("Файл обоев не найден".into());
+    }
+    let ext = src_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let detected_kind = wallpaper::classify_wallpaper_ext(ext)
+        .ok_or_else(|| "Неподдерживаемый формат обоев".to_string())?;
+    let target_kind = if kind == "live" || kind == "picture" {
+        if kind != detected_kind {
+            return Err("Тип файла не соответствует выбранному режиму обоев".into());
+        }
+        kind
+    } else {
+        detected_kind.to_string()
+    };
+
+    let id = wallpaper::compute_wallpaper_id(&src_path);
+    let norm_path = wallpaper::normalize_os_path_string(&src_path);
+    state.wallpaper.register_path(&id, &src_path);
+
+    let want_accent = sync_accent.unwrap_or(false);
+    let thumbs_dir = state.wallpaper.thumbs_dir.clone();
+    let mut accent_color: Option<String> = None;
+
+    if target_kind == "picture" {
+        wallpaper::stop_live_wallpaper(&app, &state.wallpaper);
+        let thumbs_c = thumbs_dir.clone();
+        let id_c = id.clone();
+        let src_c = src_path.clone();
+        accent_color = run_blocking_timeout(8000, move || {
+            wallpaper::apply_static_wallpaper_win32(&thumbs_c, &id_c, &src_c, monitor_index)?;
+            if want_accent {
+                Ok(wallpaper::compute_accent_for_wallpaper(
+                    &thumbs_c,
+                    &id_c,
+                    &src_c,
+                    "picture",
+                )
+                .ok())
+            } else {
+                Ok(None)
+            }
+        })
+        .await?;
+    } else {
+        let port = get_phone_server_port(&state.phone_share);
+        let app_c = app.clone();
+        let wp_c = state.wallpaper.clone();
+        let id_c = id.clone();
+        let src_c = src_path.clone();
+        run_blocking_timeout(6000, move || {
+            wallpaper::start_live_wallpaper(&app_c, &wp_c, &id_c, &src_c, port, monitor_index)
+        })
+        .await?;
+
+        if want_accent {
+            let thumbs_c = thumbs_dir.clone();
+            let id_c2 = id.clone();
+            let src_c2 = src_path.clone();
+            accent_color = run_blocking_timeout(5000, move || {
+                Ok(wallpaper::compute_accent_for_wallpaper(
+                    &thumbs_c,
+                    &id_c2,
+                    &src_c2,
+                    "live",
+                )
+                .ok())
+            })
+            .await
+            .ok()
+            .flatten();
+        }
+    }
+
+    let storage = state.storage.clone();
+    let norm_c = norm_path.clone();
+    let kind_c = target_kind.clone();
+    let accent_c = accent_color.clone();
+    let updated_settings = run_blocking_timeout(2000, move || {
+        let autostart = win32_overlay::get_windows_autostart();
+        let mut settings = load_and_migrate_settings(&storage, autostart);
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert("activeWallpaperPath".into(), Value::String(norm_c));
+            obj.insert("activeWallpaperKind".into(), Value::String(kind_c));
+            obj.insert(
+                "wallpaperMonitorIndex".into(),
+                monitor_index.map(|i| json!(i)).unwrap_or(Value::Null),
+            );
+            if let Some(ref hex) = accent_c {
+                obj.insert("accentColor".into(), Value::String(hex.clone()));
+            }
+        }
+        storage.set_kv("settings", &settings.to_string())?;
+        Ok(settings)
+    })
+    .await?;
+
+    let _ = app.emit("island://settings-updated", &updated_settings);
+
+    Ok(wallpaper::ApplyWallpaperResult {
+        ok: true,
+        kind: target_kind,
+        path: norm_path,
+        accent_color,
+    })
+}
+
+#[tauri::command]
+async fn stop_live_wallpaper(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    wallpaper::stop_live_wallpaper(&app, &state.wallpaper);
+    let storage = state.storage.clone();
+    if let Ok(updated) = run_blocking_timeout(1500, move || {
+        let autostart = win32_overlay::get_windows_autostart();
+        let mut settings = load_and_migrate_settings(&storage, autostart);
+        let was_live = settings
+            .get("activeWallpaperKind")
+            .and_then(|v| v.as_str())
+            == Some("live");
+        if was_live {
+            if let Some(obj) = settings.as_object_mut() {
+                obj.insert("activeWallpaperPath".into(), Value::Null);
+                obj.insert("activeWallpaperKind".into(), Value::Null);
+            }
+            let _ = storage.set_kv("settings", &settings.to_string());
+        }
+        Ok(if was_live { Some(settings) } else { None })
+    })
+    .await
+    {
+        if let Some(s) = updated {
+            let _ = app.emit("island://settings-updated", &s);
+        }
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1816,6 +2053,9 @@ pub fn run() {
     let smtc_notify = Arc::new(tokio::sync::Notify::new());
     let clipboard_ignored_apps = Arc::new(tokio::sync::RwLock::new(initial_ignored_apps));
     let hotkey_statuses = Arc::new(Mutex::new(Vec::new()));
+    let wallpaper_state = Arc::new(wallpaper::WallpaperState::new(
+        store.data_dir.join("wallpaper_thumbs"),
+    ));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -1836,6 +2076,7 @@ pub fn run() {
             smtc_notify: smtc_notify.clone(),
             clipboard_ignored_apps: clipboard_ignored_apps.clone(),
             hotkey_statuses: hotkey_statuses.clone(),
+            wallpaper: wallpaper_state.clone(),
         })
         .on_window_event(|window, event| {
             if window.label() == "settings" {
@@ -1843,6 +2084,14 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
+            } else if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                )
+            {
+                let wp = window.app_handle().state::<AppState>().wallpaper.clone();
+                wallpaper::destroy_live_wallpaper_on_main_thread(window.app_handle(), &wp);
             }
         })
         .setup(move |app| {
@@ -1957,13 +2206,16 @@ pub fn run() {
                 }
             });
 
-            // Start Phone Share + External Media local HTTP server (port 47921 with fallback)
+            // Start Phone Share + External Media + Wallpaper local HTTP server (port 47921 with fallback)
             let ps_holder = phone_share.clone();
             let ps_storage = store.clone();
             let ps_app = app.handle().clone();
             let ps_ext = external_media.clone();
+            let ps_wp = wallpaper_state.clone();
             tauri::async_runtime::spawn(async move {
-                if let Ok(ps) = clipboard_shelf::start_phone_share_server(ps_storage, ps_app, ps_ext).await {
+                if let Ok(ps) =
+                    clipboard_shelf::start_phone_share_server(ps_storage, ps_app, ps_ext, ps_wp).await
+                {
                     if let Ok(mut g) = ps_holder.lock() {
                         *g = Some(ps);
                     }
@@ -2055,6 +2307,7 @@ pub fn run() {
             {
                 let hit_app = app.handle().clone();
                 let hit_state = overlay.clone();
+                let hit_wp = wallpaper_state.clone();
                 std::thread::spawn(move || {
                     let mut last_ignore: Option<bool> = Some(true);
                     let mut hidden_by_fs = false;
@@ -2076,21 +2329,30 @@ pub fn run() {
                         };
                         let raw = hwnd.0 as isize;
                         let ov = hit_state.lock().map(|g| g.clone()).unwrap_or_default();
+                        let live_active = hit_wp.is_live_active();
 
                         if last_fs_check
                             .map(|t| t.elapsed() >= std::time::Duration::from_millis(250))
                             .unwrap_or(true)
                         {
                             last_fs_check = Some(std::time::Instant::now());
-                            if !ov.island_hidden
+                            let need_fs_island = !ov.island_hidden
                                 && ov.hide_in_fullscreen
                                 && !ov.expanded
                                 && !ov.modal_open
-                                && !ov.selection_active
-                            {
+                                && !ov.selection_active;
+                            let need_fs_live = ov.hide_in_fullscreen && live_active;
+                            if need_fs_island || need_fs_live {
                                 is_fs_cached = win32_overlay::is_foreground_fullscreen(raw);
                             } else {
                                 is_fs_cached = false;
+                            }
+                            if live_active {
+                                wallpaper::set_live_wallpaper_paused(
+                                    &hit_app,
+                                    &hit_wp,
+                                    ov.hide_in_fullscreen && is_fs_cached,
+                                );
                             }
                         }
 
@@ -2411,7 +2673,11 @@ pub fn run() {
                     }
                     "quit" => {
                         cleanup_overlay_on_exit(app_handle);
-                        app_handle.exit(0);
+                        let app_exit = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                            app_exit.exit(0);
+                        });
                     }
                     _ => {}
                 })
@@ -2487,6 +2753,11 @@ pub fn run() {
             close_settings_window,
             quit_app,
             list_clipboard_records,
+            list_wallpapers,
+            pick_wallpaper_folder,
+            get_wallpaper_monitors,
+            apply_wallpaper,
+            stop_live_wallpaper,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Island Tauri application");

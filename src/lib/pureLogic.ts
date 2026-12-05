@@ -1,6 +1,7 @@
 import type {
   ActiveDownloadState,
   AudioState,
+  HotkeyBinding,
   InstalledAppItem,
   IslandSettings,
   LivePillStateId,
@@ -8,6 +9,8 @@ import type {
   SystemControlsState,
   SystemMetrics,
   TimerState,
+  WallpaperItem,
+  WallpaperKind,
 } from '../types/island';
 
 // Exact QWERTY <-> ЙЦУКЕН keyboard layout maps
@@ -541,4 +544,165 @@ export function inferShortcutIconKey(
   if (/(chrome|brave|firefox|edge|opera|yandex|browser)/.test(hay)) return 'url';
   return 'app';
 }
+
+export function classifyWallpaperExtension(extOrFile: string): WallpaperKind | null {
+  const cleaned = extOrFile.trim().toLowerCase();
+  const dotIdx = cleaned.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? cleaned.slice(dotIdx + 1) : cleaned;
+  if (ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'webp' || ext === 'bmp') {
+    return 'picture';
+  }
+  if (ext === 'mp4' || ext === 'webm') {
+    return 'live';
+  }
+  return null;
+}
+
+export function filterWallpapers(
+  items: WallpaperItem[],
+  kindFilter: 'all' | WallpaperKind,
+  query: string
+): WallpaperItem[] {
+  const q = query.trim().toLowerCase();
+  return items.filter((item) => {
+    if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
+    if (!q) return true;
+    return (
+      item.name.toLowerCase().includes(q) ||
+      item.fileName.toLowerCase().includes(q) ||
+      item.ext.toLowerCase().includes(q)
+    );
+  });
+}
+
+export interface AccordionCardMetrics {
+  width: number;
+  height: number;
+  brightness: number;
+  borderOpacity: number;
+}
+
+export interface AccordionCardLayout extends AccordionCardMetrics {
+  index: number;
+  centerX: number;
+  leftX: number;
+  distance: number;
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function computeAccordionCardMetrics(distance: number, scale = 1): AccordionCardMetrics {
+  const d = Math.max(0, Number.isFinite(distance) ? distance : 0);
+  const s = Math.max(0.45, Math.min(1.4, Number.isFinite(scale) ? scale : 1));
+
+  let width: number;
+  let height: number;
+  let brightness: number;
+  let borderOpacity: number;
+
+  if (d <= 1) {
+    width = lerpNum(460, 160, d);
+    height = lerpNum(270, 262, d);
+    brightness = lerpNum(1.0, 0.78, d);
+    borderOpacity = lerpNum(0.45, 0.14, d);
+  } else if (d <= 2) {
+    const t = d - 1;
+    width = lerpNum(160, 64, t);
+    height = lerpNum(262, 256, t);
+    brightness = lerpNum(0.78, 0.58, t);
+    borderOpacity = lerpNum(0.14, 0.1, t);
+  } else if (d <= 3) {
+    const t = d - 2;
+    width = lerpNum(64, 38, t);
+    height = lerpNum(256, 252, t);
+    brightness = lerpNum(0.58, 0.44, t);
+    borderOpacity = lerpNum(0.1, 0.08, t);
+  } else {
+    width = 38;
+    height = 252;
+    brightness = 0.44;
+    borderOpacity = 0.08;
+  }
+
+  return {
+    width: width * s,
+    height: height * s,
+    brightness,
+    borderOpacity,
+  };
+}
+
+export function computeAccordionLayout(
+  count: number,
+  scrollPos: number,
+  options?: { gap?: number; overscan?: number; scale?: number }
+): AccordionCardLayout[] {
+  if (count <= 0) return [];
+  const gap = options?.gap ?? 10;
+  const overscan = Math.max(2, Math.floor(options?.overscan ?? 5));
+  const scale = options?.scale ?? 1;
+  const clampedPos = Math.max(0, Math.min(count - 1, Number.isFinite(scrollPos) ? scrollPos : 0));
+
+  const roundCenter = Math.round(clampedPos);
+  const start = Math.max(0, roundCenter - overscan);
+  const end = Math.min(count - 1, roundCenter + overscan);
+
+  const i0 = Math.floor(clampedPos);
+  const i1 = Math.min(count - 1, i0 + 1);
+  const frac = clampedPos - i0;
+
+  const rawCards: Array<AccordionCardMetrics & { index: number; distance: number; rawCenter: number }> = [];
+  let cursor = 0;
+  for (let i = start; i <= end; i++) {
+    const distance = Math.abs(i - clampedPos);
+    const metrics = computeAccordionCardMetrics(distance, scale);
+    const rawCenter = cursor + metrics.width / 2;
+    rawCards.push({ index: i, distance, rawCenter, ...metrics });
+    cursor += metrics.width + gap;
+  }
+
+  const c0 = rawCards[i0 - start]?.rawCenter ?? 0;
+  const c1 = rawCards[i1 - start]?.rawCenter ?? c0;
+  const anchorX = lerpNum(c0, c1, frac);
+
+  return rawCards.map((card) => {
+    const centerX = card.rawCenter - anchorX;
+    return {
+      index: card.index,
+      centerX,
+      leftX: centerX - card.width / 2,
+      width: card.width,
+      height: card.height,
+      distance: card.distance,
+      brightness: card.brightness,
+      borderOpacity: card.borderOpacity,
+    };
+  });
+}
+
+export function snapCarouselIndex(
+  scrollPos: number,
+  velocityItemsPerSec: number,
+  count: number
+): number {
+  if (count <= 0) return 0;
+  const safePos = Math.max(0, Math.min(count - 1, Number.isFinite(scrollPos) ? scrollPos : 0));
+  const safeVel = Number.isFinite(velocityItemsPerSec) ? velocityItemsPerSec : 0;
+  const inertia = Math.abs(safeVel) < 0.35 ? 0 : Math.max(-2.5, Math.min(2.5, safeVel * 0.14));
+  return Math.max(0, Math.min(count - 1, Math.round(safePos + inertia)));
+}
+
+export function mergeMissingHotkeys(
+  existing: HotkeyBinding[] | undefined,
+  defaults: HotkeyBinding[]
+): HotkeyBinding[] {
+  const base = Array.isArray(existing) ? existing : [];
+  const seen = new Set(base.map((h) => h.id));
+  const missing = defaults.filter((d) => !seen.has(d.id));
+  return missing.length > 0 ? [...base, ...missing] : base;
+}
+
+
 

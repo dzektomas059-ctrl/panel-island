@@ -8,6 +8,7 @@ import {
   NotebookPen,
   CloudSun,
   SlidersHorizontal,
+  Wallpaper,
   AudioLines,
   Pin,
   Settings2,
@@ -24,6 +25,7 @@ interface PanelHeaderProps {
   isLightTheme: boolean;
   t: Translations;
   onSelectTab: (tab: IslandTabId) => void;
+  onOpenWallpapers: () => void;
   onToggleVoice: () => void;
   onTogglePin: () => void;
   onOpenSettings: () => void;
@@ -49,6 +51,7 @@ const PanelHeaderInner: React.FC<PanelHeaderProps> = ({
   isLightTheme,
   t,
   onSelectTab,
+  onOpenWallpapers,
   onToggleVoice,
   onTogglePin,
   onOpenSettings,
@@ -94,6 +97,20 @@ const PanelHeaderInner: React.FC<PanelHeaderProps> = ({
       </nav>
 
       <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenWallpapers}
+          aria-label={t.header.wallpapers}
+          title={t.header.wallpapers}
+          className={`outline-none focus:outline-none focus-visible:outline-none w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+            isLightTheme
+              ? 'text-[#5A647B] hover:text-[#0D111A] hover:bg-black/5'
+              : 'text-[#858EA3] hover:text-[#F2F5FB] hover:bg-white/6'
+          }`}
+        >
+          <Wallpaper className="w-4 h-4" />
+        </button>
+
         <button
           type="button"
           onClick={onToggleVoice}

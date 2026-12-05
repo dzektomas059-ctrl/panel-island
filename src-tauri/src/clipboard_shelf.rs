@@ -31,6 +31,7 @@ pub struct PhoneShareState {
     pub storage: Arc<AppStorage>,
     pub app: AppHandle,
     pub external_media: Arc<ExternalMediaHub>,
+    pub wallpaper: Arc<crate::wallpaper::WallpaperState>,
 }
 
 pub fn get_local_lan_ip() -> String {
@@ -142,6 +143,7 @@ pub async fn start_phone_share_server(
     storage: Arc<AppStorage>,
     app: AppHandle,
     external_media: Arc<ExternalMediaHub>,
+    wallpaper: Arc<crate::wallpaper::WallpaperState>,
 ) -> Result<PhoneShareState, String> {
     let token = uuid::Uuid::new_v4()
         .to_string()
@@ -157,6 +159,7 @@ pub async fn start_phone_share_server(
         storage,
         app,
         external_media,
+        wallpaper,
     };
 
     let router = Router::new()
@@ -166,6 +169,8 @@ pub async fn start_phone_share_server(
         .route("/api/shelf/download/{id}", get(handle_shelf_download))
         .route("/api/media/external", post(handle_external_media_post))
         .route("/api/media/external/command", get(handle_external_media_commands))
+        .route("/api/wallpaper/thumb/{id}", get(crate::wallpaper::handle_wallpaper_thumb))
+        .route("/api/wallpaper/media/{id}", get(crate::wallpaper::handle_wallpaper_media))
         .with_state(state.clone());
 
     let listener = match tokio::net::TcpListener::bind("0.0.0.0:47921").await {

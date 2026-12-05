@@ -1,4 +1,5 @@
 import type {
+  ApplyWallpaperResult,
   AudioState,
   ChatMessage,
   ChatThread,
@@ -13,6 +14,9 @@ import type {
   ShelfItem,
   SystemControlsState,
   SystemMetrics,
+  WallpaperKind,
+  WallpaperListResponse,
+  WallpaperMonitorInfo,
   WeatherCity,
   WeatherForecast,
 } from '../types/island';
@@ -769,6 +773,90 @@ export const bridge = {
       return tauriInvoke<boolean>('set_island_hidden', { hidden });
     }
     return hidden;
+  },
+
+  async listWallpapers(folder?: string): Promise<WallpaperListResponse> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<WallpaperListResponse>('list_wallpapers', {
+        folder: folder ?? null,
+      });
+    }
+    const qs = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+    const res = await fetch(`/api/wallpapers${qs}`);
+    if (!res.ok) throw new Error('Не удалось получить список обоев');
+    return res.json();
+  },
+
+  async pickWallpaperFolder(): Promise<WallpaperListResponse | null> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<WallpaperListResponse | null>('pick_wallpaper_folder');
+    }
+    return null;
+  },
+
+  async setWallpaperFolder(folder: string): Promise<WallpaperListResponse> {
+    if (isTauriRuntime()) {
+      await this.saveSettings({ wallpaperFolder: folder });
+      return this.listWallpapers(folder);
+    }
+    const res = await fetch('/api/wallpapers/folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folder }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Не удалось открыть папку');
+    }
+    return res.json();
+  },
+
+  async getWallpaperMonitors(): Promise<WallpaperMonitorInfo[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<WallpaperMonitorInfo[]>('get_wallpaper_monitors');
+    }
+    const res = await fetch('/api/wallpapers/monitors');
+    if (!res.ok) return [];
+    return res.json();
+  },
+
+  async applyWallpaper(params: {
+    path: string;
+    kind: WallpaperKind;
+    monitorIndex?: number | null;
+    syncAccent?: boolean;
+  }): Promise<ApplyWallpaperResult> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<ApplyWallpaperResult>('apply_wallpaper', {
+        path: params.path,
+        kind: params.kind,
+        monitorIndex: params.monitorIndex ?? null,
+        syncAccent: Boolean(params.syncAccent),
+      });
+    }
+    const res = await fetch('/api/wallpapers/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: params.path,
+        kind: params.kind,
+        monitorIndex: params.monitorIndex ?? null,
+        syncAccent: Boolean(params.syncAccent),
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Не удалось применить обои');
+    }
+    return res.json();
+  },
+
+  async stopLiveWallpaper(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('stop_live_wallpaper');
+      return;
+    }
+    await fetch('/api/wallpapers/stop-live', { method: 'POST' });
   },
 
   async quitApp(): Promise<void> {

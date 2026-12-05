@@ -21,6 +21,7 @@ import {
   ChevronRight,
   Activity,
   RefreshCw,
+  Wallpaper,
 } from 'lucide-react';
 import type { BluetoothDevice, SystemControlsState, SystemMetrics } from '../../types/island';
 import type { Translations } from '../../i18n/translations';
@@ -41,6 +42,7 @@ interface ControlsTabProps {
   onToggleDarkTheme: () => void;
   onToggleAutoStart: (enabled: boolean) => void;
   onOpenAutostartTab: () => void;
+  onOpenWallpapers: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -59,6 +61,7 @@ export const ControlsTab: React.FC<ControlsTabProps> = ({
   onToggleDarkTheme,
   onToggleAutoStart,
   onOpenAutostartTab,
+  onOpenWallpapers,
   onNotify,
 }) => {
   const [openMenu, setOpenMenu] = useState<'wifi' | 'bt' | null>(null);
@@ -425,9 +428,9 @@ export const ControlsTab: React.FC<ControlsTabProps> = ({
         </div>
       </div>
 
-      {/* Row 3: Autostart quick toggle + Task Manager button */}
-      <div className="grid grid-cols-[1.45fr_1fr] gap-3">
-        <div className={`${cardCls} rounded-[16px] px-4 py-2.5 flex items-center justify-between gap-2.5 min-w-0`}>
+      {/* Row 3: Autostart quick toggle + Task Manager + Wallpapers */}
+      <div className="grid grid-cols-[1.55fr_1fr_0.85fr] gap-2.5">
+        <div className={`${cardCls} rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2 min-w-0`}>
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
@@ -443,7 +446,7 @@ export const ControlsTab: React.FC<ControlsTabProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onOpenAutostartTab}
@@ -474,7 +477,7 @@ export const ControlsTab: React.FC<ControlsTabProps> = ({
         <button
           type="button"
           onClick={onOpenTaskManager}
-          className={`${subCardCls} rounded-[16px] px-4 py-2.5 flex items-center justify-between gap-2.5 text-left cursor-pointer transition-colors min-w-0`}
+          className={`${subCardCls} rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors min-w-0`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-[#1F2430] text-[#7C96FF] flex items-center justify-center shrink-0">
@@ -483,6 +486,23 @@ export const ControlsTab: React.FC<ControlsTabProps> = ({
             <div className="min-w-0">
               <div className="text-[12.5px] font-semibold leading-tight truncate">Диспетчер задач</div>
               <div className="text-[11px] text-[#858EA3] truncate">Процессы и ресурсы</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-[#858EA3] shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenWallpapers}
+          className={`${subCardCls} rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors min-w-0`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-[#1F2430] text-[#7C96FF] flex items-center justify-center shrink-0">
+              <Wallpaper className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold leading-tight truncate">{t.controls.wallpapers}</div>
+              <div className="text-[11px] text-[#858EA3] truncate">{t.controls.wallpapersDesc}</div>
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[#858EA3] shrink-0" />

@@ -6,6 +6,7 @@ export interface Translations {
   tabs: Record<IslandTabId, string>;
   header: {
     dictate: string;
+    wallpapers: string;
     pin: string;
     unpin: string;
     settings: string;
@@ -186,6 +187,8 @@ export interface Translations {
     restart: string;
     shutdown: string;
     confirmTwice: string;
+    wallpapers: string;
+    wallpapersDesc: string;
   };
   settings: {
     version: string;
@@ -236,6 +239,32 @@ export interface Translations {
     searchWeb: string;
     calcResult: string;
     noResults: string;
+    changeWallpaper: string;
+  };
+  wallpaper: {
+    searchPlaceholder: string;
+    filterAll: string;
+    filterPicture: string;
+    filterLive: string;
+    shuffle: string;
+    pickFolder: string;
+    syncAccent: string;
+    allMonitors: string;
+    monitorLabel: string;
+    apply: string;
+    applying: string;
+    applied: string;
+    appliedToast: string;
+    liveTag: string;
+    kindPicture: string;
+    kindLive: string;
+    emptyTitle: string;
+    emptySearchTitle: string;
+    resetFilter: string;
+    loading: string;
+    close: string;
+    folderInputPlaceholder: string;
+    openFolderBtn: string;
   };
 }
 
@@ -253,6 +282,7 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
     },
     header: {
       dictate: 'Голос в текст',
+      wallpapers: 'Обои',
       pin: 'Закрепить',
       unpin: 'Открепить',
       settings: 'Настройки',
@@ -433,6 +463,8 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       restart: 'Перезагрузка',
       shutdown: 'Выключение',
       confirmTwice: 'Нажмите ещё раз для подтверждения',
+      wallpapers: 'Обои',
+      wallpapersDesc: 'Картинки и живые',
     },
     settings: {
       version: 'Версия 1.2.14',
@@ -497,6 +529,32 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       searchWeb: 'Искать в браузере',
       calcResult: 'Калькулятор',
       noResults: 'Ничего не найдено — нажмите Enter для поиска или вопроса ИИ',
+      changeWallpaper: 'Сменить обои',
+    },
+    wallpaper: {
+      searchPlaceholder: 'Поиск обоев...',
+      filterAll: 'Все',
+      filterPicture: 'Картинки',
+      filterLive: 'Живые',
+      shuffle: 'Случайные',
+      pickFolder: 'Выбрать папку',
+      syncAccent: 'Акцент под обои',
+      allMonitors: 'Все мониторы',
+      monitorLabel: 'Монитор',
+      apply: 'Применить',
+      applying: 'Применяю...',
+      applied: 'Установлено',
+      appliedToast: 'Обои применены',
+      liveTag: 'LIVE',
+      kindPicture: 'Картинки',
+      kindLive: 'Живые',
+      emptyTitle: 'В этой папке пока нет обоев',
+      emptySearchTitle: 'По вашему запросу обои не найдены',
+      resetFilter: 'Сбросить фильтр',
+      loading: 'Загрузка обоев...',
+      close: 'Закрыть',
+      folderInputPlaceholder: 'Путь к папке с обоями...',
+      openFolderBtn: 'Открыть',
     },
   },
   en: {
@@ -512,6 +570,7 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
     },
     header: {
       dictate: 'Voice to text',
+      wallpapers: 'Wallpapers',
       pin: 'Pin',
       unpin: 'Unpin',
       settings: 'Settings',
@@ -692,6 +751,8 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       restart: 'Restart',
       shutdown: 'Shut down',
       confirmTwice: 'Click again to confirm',
+      wallpapers: 'Wallpapers',
+      wallpapersDesc: 'Static & live',
     },
     settings: {
       version: 'Version 1.2.14',
@@ -756,6 +817,32 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       searchWeb: 'Search web',
       calcResult: 'Calculator',
       noResults: 'No local matches — press Enter to search or ask AI',
+      changeWallpaper: 'Change wallpaper',
+    },
+    wallpaper: {
+      searchPlaceholder: 'Search wallpapers...',
+      filterAll: 'All',
+      filterPicture: 'Pictures',
+      filterLive: 'Live',
+      shuffle: 'Shuffle',
+      pickFolder: 'Choose folder',
+      syncAccent: 'Sync accent',
+      allMonitors: 'All monitors',
+      monitorLabel: 'Monitor',
+      apply: 'Apply',
+      applying: 'Applying...',
+      applied: 'Applied',
+      appliedToast: 'Wallpaper applied',
+      liveTag: 'LIVE',
+      kindPicture: 'Pictures',
+      kindLive: 'Live',
+      emptyTitle: 'No wallpapers found in this folder',
+      emptySearchTitle: 'No wallpapers match your search',
+      resetFilter: 'Reset filter',
+      loading: 'Loading wallpapers...',
+      close: 'Close',
+      folderInputPlaceholder: 'Path to wallpapers folder...',
+      openFolderBtn: 'Open',
     },
   },
 };

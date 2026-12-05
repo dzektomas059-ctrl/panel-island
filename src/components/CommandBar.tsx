@@ -19,6 +19,7 @@ import {
   Mic,
   EyeOff,
   Activity,
+  Wallpaper,
 } from 'lucide-react';
 import type { IslandSettings, LauncherShortcut, SelectionOverlayMode, SystemControlsState } from '../types/island';
 import type { Translations } from '../i18n/translations';
@@ -43,6 +44,7 @@ interface CommandBarProps {
   onToggleMic: () => void;
   onLockScreen: () => void;
   onOpenTaskManager: () => void;
+  onOpenWallpapers: () => void;
 }
 
 interface CommandAction {
@@ -72,6 +74,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
   onToggleMic,
   onLockScreen,
   onOpenTaskManager,
+  onOpenWallpapers,
 }) => {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
@@ -120,6 +123,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({
         icon: ShieldCheck,
         run: () => onUpdateControls({ vpnConnected: !controls.vpnConnected }),
       },
+      { id: 'cmd-wallpapers', label: t.command.changeWallpaper, source: 'Island', icon: Wallpaper, run: onOpenWallpapers },
       { id: 'cmd-taskmgr', label: 'Диспетчер задач', source: 'Windows', icon: Activity, run: onOpenTaskManager },
       { id: 'cmd-theme', label: 'Тема оформления: переключить', source: 'Island', icon: Contrast, run: onToggleTheme },
       { id: 'cmd-mic', label: 'Микрофон: выключить или включить', source: 'Island', icon: Mic, run: onToggleMic },
@@ -135,7 +139,17 @@ export const CommandBar: React.FC<CommandBarProps> = ({
         },
       })),
     ],
-    [controls.bluetoothEnabled, controls.vpnConnected, controls.wifiEnabled, onOpenTaskManager, settings.autoHide, settings.hideInFullscreen, shortcuts]
+    [
+      controls.bluetoothEnabled,
+      controls.vpnConnected,
+      controls.wifiEnabled,
+      onOpenTaskManager,
+      onOpenWallpapers,
+      settings.autoHide,
+      settings.hideInFullscreen,
+      shortcuts,
+      t.command.changeWallpaper,
+    ]
   );
 
   const results = useMemo(() => {

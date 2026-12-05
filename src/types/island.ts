@@ -426,9 +426,50 @@ export interface IslandSettings {
   homeShowActions: boolean;
   homeShowLauncher: boolean;
   githubRepo: string;
+  wallpaperFolder?: string;
+  activeWallpaperPath?: string;
+  activeWallpaperKind?: WallpaperKind;
+  wallpaperSyncAccent?: boolean;
+  wallpaperMonitorIndex?: number | null;
   ai: AiProviderConfig;
   stt: VoiceToTextConfig;
   hotkeys: HotkeyBinding[];
+}
+
+export type WallpaperKind = 'picture' | 'live';
+
+export interface WallpaperItem {
+  id: string;
+  name: string;
+  fileName: string;
+  path: string;
+  kind: WallpaperKind;
+  ext: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  thumbUrl: string;
+  mediaUrl: string;
+}
+
+export interface WallpaperListResponse {
+  folder: string;
+  items: WallpaperItem[];
+}
+
+export interface WallpaperMonitorInfo {
+  index: number;
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+}
+
+export interface ApplyWallpaperResult {
+  ok: boolean;
+  kind: WallpaperKind;
+  path: string;
+  accentColor?: string;
 }
 
 export type SettingsSectionId =
