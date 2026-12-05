@@ -102,13 +102,56 @@ function WallpaperLiveView() {
   );
 }
 
+class RootErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('Island UI boundary caught render error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed top-2 inset-x-0 flex justify-center pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false })}
+            className="h-[38px] px-5 rounded-full bg-[#090B10]/95 border border-white/15 text-[12px] text-[#F2F5FB] shadow-xl cursor-pointer"
+          >
+            Island
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const rootEl = document.getElementById('root')!;
 const windowMode = new URLSearchParams(window.location.search).get('window');
 
 if (windowMode === 'wallpaper-live') {
   createRoot(rootEl).render(<WallpaperLiveView />);
 } else {
-  Promise.all([import('./App.tsx'), import('./index.css')]).then(([{ default: App }]) => {
-    createRoot(rootEl).render(<App />);
-  });
+  Promise.all([import('./App.tsx'), import('./index.css')])
+    .then(([{ default: App }]) => {
+      createRoot(rootEl).render(
+        <RootErrorBoundary>
+          <App />
+        </RootErrorBoundary>
+      );
+    })
+    .catch((err) => {
+      console.error('Failed to boot Island app:', err);
+    });
 }

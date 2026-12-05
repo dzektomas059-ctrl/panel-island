@@ -441,7 +441,7 @@ fn sample_network_and_vpn() -> (f64, f64, bool, String) {
     }
 
     let now = std::time::Instant::now();
-    let mut guard = PREV_NET.lock().unwrap();
+    let mut guard = PREV_NET.lock().unwrap_or_else(|e| e.into_inner());
     let (down_mbps, up_kbps) = if let Some((prev_ts, prev_rx, prev_tx)) = *guard {
         let dt = now.duration_since(prev_ts).as_secs_f64().max(0.2);
         let drx = total_rx.saturating_sub(prev_rx) as f64;
@@ -546,7 +546,7 @@ fn sample_cpu_usage() -> u32 {
         let i = to_u64(idle);
         let k = to_u64(kernel);
         let u = to_u64(user);
-        let mut prev = PREV.lock().unwrap();
+        let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
         let di = i.saturating_sub(prev.0);
         let dk = k.saturating_sub(prev.1);
         let du = u.saturating_sub(prev.2);

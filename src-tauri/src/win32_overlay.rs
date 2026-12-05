@@ -20,11 +20,11 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-    SW_SHOWNOACTIVATE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 #[cfg(windows)]
@@ -44,19 +44,50 @@ pub fn apply_overlay_window_styles(hwnd_raw: isize) {
             | (WS_EX_TOPMOST.0 as isize)
             | (WS_EX_TOOLWINDOW.0 as isize)
             | (WS_EX_NOACTIVATE.0 as isize);
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         if next_style != ex_style {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+            flags |= SWP_FRAMECHANGED;
         }
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        .ok();
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).ok();
+    }
+}
+
+/// Ensures topmost + toolwindow flags stay intact without overriding interactive focus state.
+#[cfg(windows)]
+pub fn ensure_overlay_topmost_toolwindow(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let required = (WS_EX_TOPMOST.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
+        if (ex_style & required) != required {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | required);
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+            .ok();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn capture_foreground_hwnd() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
+}
+
+#[cfg(windows)]
+pub fn restore_foreground_if_stolen(self_hwnd_raw: isize, prev_fg_raw: isize) {
+    unsafe {
+        let fg = GetForegroundWindow().0 as isize;
+        if fg == self_hwnd_raw && prev_fg_raw != 0 && prev_fg_raw != self_hwnd_raw {
+            SetForegroundWindow(HWND(prev_fg_raw as *mut _)).ok();
+        }
     }
 }
 
@@ -331,6 +362,18 @@ pub fn is_foreground_fullscreen(self_hwnd_raw: isize) -> bool {
             return false;
         }
 
+        let fg_ex_style = GetWindowLongPtrW(fg, GWL_EXSTYLE);
+        if (fg_ex_style & (WS_EX_TOOLWINDOW.0 as isize)) != 0
+            || (fg_ex_style & (WS_EX_TRANSPARENT.0 as isize)) != 0
+        {
+            return false;
+        }
+
+        let fg_style = GetWindowLongPtrW(fg, GWL_STYLE);
+        if IsZoomed(fg).as_bool() && (fg_style & (WS_CAPTION.0 as isize)) == (WS_CAPTION.0 as isize) {
+            return false;
+        }
+
         let mut cls = [0u16; 64];
         let len = GetClassNameW(fg, &mut cls);
         let class_name = String::from_utf16_lossy(&cls[..(len.max(0) as usize).min(cls.len())]);
@@ -341,6 +384,15 @@ pub fn is_foreground_fullscreen(self_hwnd_raw: isize) -> bool {
                 | "Shell_TrayWnd"
                 | "Shell_SecondaryTrayWnd"
                 | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostWindow"
+                | "ForegroundStaging"
+                | "SearchHost"
+                | "LockApp"
+                | "ApplicationManager_DesktopShellWindow"
+                | "EdgeUiInputTopWndClass"
+                | "DummyDwmListenerWindow"
         ) {
             return false;
         }
@@ -527,6 +579,14 @@ pub fn get_windows_autostart() -> bool {
 
 #[cfg(not(windows))]
 pub fn apply_overlay_window_styles(_hwnd_raw: isize) {}
+#[cfg(not(windows))]
+pub fn ensure_overlay_topmost_toolwindow(_hwnd_raw: isize) {}
+#[cfg(not(windows))]
+pub fn capture_foreground_hwnd() -> isize {
+    0
+}
+#[cfg(not(windows))]
+pub fn restore_foreground_if_stolen(_self_hwnd_raw: isize, _prev_fg_raw: isize) {}
 #[cfg(not(windows))]
 pub fn set_capture_visibility(_hwnd_raw: isize, _show_in_captures: bool) {}
 #[cfg(not(windows))]

@@ -596,7 +596,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
     <div className="fixed top-0 inset-x-0 z-40 flex justify-center pointer-events-none">
       <div
         ref={shellRef}
-        className="relative pointer-events-none"
+        className="relative pointer-events-none shrink-0"
         style={{
           width: `${stageW}px`,
           height: `${stageH}px`,

@@ -78,17 +78,68 @@ pub struct AppStorage {
     pub data_dir: PathBuf,
 }
 
+pub fn resolve_data_dir() -> PathBuf {
+    let primary = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| PathBuf::from(s).join("Island"));
+    if let Some(dir) = primary {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    let fallback = std::env::temp_dir().join("Island");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+pub fn log_diag(msg: &str) {
+    use std::io::Write;
+    let path = resolve_data_dir().join("island.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = writeln!(file, "[{ts}] {msg}");
+    }
+}
+
 impl AppStorage {
     pub fn open() -> Result<Self, String> {
-        let base = std::env::var("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("Island");
-        std::fs::create_dir_all(base.join("clipboard")).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(base.join("shelf")).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(base.join("captures")).map_err(|e| e.to_string())?;
+        let candidates = [
+            std::env::var("LOCALAPPDATA")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| PathBuf::from(s).join("Island")),
+            Some(std::env::temp_dir().join("Island")),
+            Some(PathBuf::from(".").join("IslandData")),
+        ];
 
-        let conn = Connection::open(base.join("island.db")).map_err(|e| e.to_string())?;
+        let mut last_err = String::from("No writable storage directory");
+        let mut opened: Option<(PathBuf, Connection)> = None;
+        for cand in candidates.into_iter().flatten() {
+            if let Err(e) = std::fs::create_dir_all(cand.join("clipboard")) {
+                last_err = e.to_string();
+                continue;
+            }
+            if let Err(e) = std::fs::create_dir_all(cand.join("shelf")) {
+                last_err = e.to_string();
+                continue;
+            }
+            if let Err(e) = std::fs::create_dir_all(cand.join("captures")) {
+                last_err = e.to_string();
+                continue;
+            }
+            match Connection::open(cand.join("island.db")) {
+                Ok(conn) => {
+                    opened = Some((cand, conn));
+                    break;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+
+        let (base, conn) = opened.ok_or(last_err)?;
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS kv_store (

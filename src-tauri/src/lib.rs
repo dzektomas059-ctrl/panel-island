@@ -16,8 +16,8 @@ use std::sync::{
 };
 use tauri::{
     menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 const FIXED_OVERLAY_W: i32 = 930;
@@ -324,6 +324,58 @@ fn get_phone_server_port(phone_share: &Arc<Mutex<Option<clipboard_shelf::PhoneSh
     0
 }
 
+struct TrayHolder(#[allow(dead_code)] Mutex<Option<TrayIcon>>);
+
+fn build_fallback_tray_icon() -> tauri::image::Image<'static> {
+    let size = 32usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let idx = (y * size + x) * 4;
+            let in_pill = y >= 9 && y <= 22 && x >= 3 && x <= 28;
+            if in_pill {
+                let is_dot = ((x as i32 - 11).pow(2) + (y as i32 - 16).pow(2)) <= 6;
+                if is_dot {
+                    rgba[idx] = 110;
+                    rgba[idx + 1] = 135;
+                    rgba[idx + 2] = 255;
+                    rgba[idx + 3] = 255;
+                } else {
+                    rgba[idx] = 14;
+                    rgba[idx + 1] = 17;
+                    rgba[idx + 2] = 24;
+                    rgba[idx + 3] = 255;
+                }
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, size as u32, size as u32)
+}
+
+fn show_main_overlay_non_activating(win: &WebviewWindow) {
+    let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    if let Ok(hwnd) = win.hwnd() {
+        let raw = hwnd.0 as isize;
+        win32_overlay::apply_overlay_window_styles(raw);
+        let prev_fg = win32_overlay::capture_foreground_hwnd();
+        let _ = win.show();
+        win32_overlay::show_window_no_activate(raw);
+        win32_overlay::restore_foreground_if_stolen(raw, prev_fg);
+    } else {
+        let _ = win.show();
+    }
+}
+
+fn hide_main_overlay(win: &WebviewWindow) {
+    let _ = win.set_ignore_cursor_events(true);
+    if let Ok(hwnd) = win.hwnd() {
+        let raw = hwnd.0 as isize;
+        win32_overlay::set_interactive_focus(raw, false);
+        win32_overlay::hide_window_overlay(raw);
+    }
+    let _ = win.hide();
+}
+
 fn toggle_island_visibility(
     app: &AppHandle,
     overlay: &Arc<Mutex<OverlayHitState>>,
@@ -353,8 +405,8 @@ fn toggle_island_visibility(
                 if let Ok(hwnd) = win.hwnd() {
                     win32_overlay::set_interactive_focus(hwnd.0 as isize, false);
                 }
-            } else if let Ok(hwnd) = win.hwnd() {
-                win32_overlay::show_window_no_activate(hwnd.0 as isize);
+            } else {
+                show_main_overlay_non_activating(&win);
             }
         }
     });
@@ -375,9 +427,7 @@ fn toggle_island_visibility(
                 let app_m = app_hide.clone();
                 let _ = app_hide.run_on_main_thread(move || {
                     if let Some(win) = app_m.get_webview_window("main") {
-                        if let Ok(hwnd) = win.hwnd() {
-                            win32_overlay::hide_window_overlay(hwnd.0 as isize);
-                        }
+                        hide_main_overlay(&win);
                     }
                 });
             }
@@ -1359,37 +1409,6 @@ async fn pick_screen_color(x: i32, y: i32) -> Result<capture_ocr::ColorPickResul
     run_blocking_timeout(1200, move || capture_ocr::pick_pixel_color_gdi(x, y)).await
 }
 
-fn schedule_compact_resize_if_collapsed(
-    app: AppHandle,
-    overlay: Arc<Mutex<OverlayHitState>>,
-    size_gen: Arc<AtomicU64>,
-    my_gen: u64,
-) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(280)).await;
-        if size_gen.load(Ordering::SeqCst) != my_gen {
-            return;
-        }
-        let Some(ov) = overlay.lock().ok().map(|g| g.clone()) else {
-            return;
-        };
-        if ov.expanded || ov.modal_open || ov.has_live_card || ov.selection_active || ov.island_hidden {
-            return;
-        }
-        let factor = (ov.scale_pct / 100.0).clamp(0.7, 1.5);
-        let cw = ((ov.collapsed_width + 130.0) * factor).round() as i32;
-        let ch = ((ov.collapsed_height + 90.0) * factor).round() as i32;
-        let app_m = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_m.get_webview_window("main") {
-                if let Ok(hwnd) = win.hwnd() {
-                    win32_overlay::resize_overlay_window_centered(hwnd.0 as isize, cw, ch);
-                }
-            }
-        });
-    });
-}
-
 #[tauri::command]
 async fn notify_island_ready(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.window_ready_shown.store(true, Ordering::SeqCst);
@@ -1398,10 +1417,7 @@ async fn notify_island_ready(app: AppHandle, state: State<'_, AppState>) -> Resu
         let app_c = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(win) = app_c.get_webview_window("main") {
-                let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-                if let Ok(hwnd) = win.hwnd() {
-                    win32_overlay::show_window_no_activate(hwnd.0 as isize);
-                }
+                show_main_overlay_non_activating(&win);
             }
         });
     }
@@ -1416,7 +1432,7 @@ async fn set_selection_fullscreen(app: AppHandle, state: State<'_, AppState>, ac
     } else {
         OverlayHitState::default()
     };
-    let my_gen = state.window_size_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = state.window_size_gen.fetch_add(1, Ordering::SeqCst);
     let factor = (ov_snapshot.scale_pct / 100.0).clamp(0.7, 1.5);
     let restore_w = ((FIXED_OVERLAY_W as f64) * factor.max(1.0)).round() as i32;
     let restore_h = ((FIXED_OVERLAY_H as f64) * factor.max(1.0)).round() as i32;
@@ -1441,14 +1457,6 @@ async fn set_selection_fullscreen(app: AppHandle, state: State<'_, AppState>, ac
         Ok(Ok(v)) => v,
         _ => (0, 0, 1.0),
     };
-    if !active && !ov_snapshot.expanded && !ov_snapshot.modal_open && !ov_snapshot.has_live_card {
-        schedule_compact_resize_if_collapsed(
-            app,
-            state.overlay.clone(),
-            state.window_size_gen.clone(),
-            my_gen,
-        );
-    }
     Ok(json!({ "originX": origin_x, "originY": origin_y, "scale": scale }))
 }
 
@@ -1465,7 +1473,8 @@ async fn sync_island_window_state(
     scale_pct: f64,
 ) -> Result<(), String> {
     let live_card = has_live_card.unwrap_or(false);
-    let selection_active = if let Ok(mut ov) = state.overlay.lock() {
+    let (selection_active, prev_scale) = if let Ok(mut ov) = state.overlay.lock() {
+        let prev_s = ov.scale_pct;
         ov.expanded = expanded;
         ov.modal_open = modal_open;
         ov.through_mode = through_mode;
@@ -1473,35 +1482,30 @@ async fn sync_island_window_state(
         ov.collapsed_width = collapsed_width;
         ov.collapsed_height = collapsed_height;
         ov.scale_pct = scale_pct;
-        ov.selection_active
+        (ov.selection_active, prev_s)
     } else {
-        false
+        (false, 100.0)
     };
 
     if selection_active {
         return Ok(());
     }
 
-    let my_gen = state.window_size_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let factor = (scale_pct / 100.0).clamp(0.7, 1.5);
-    if expanded || modal_open || live_card {
-        let exp_w = ((FIXED_OVERLAY_W as f64) * factor.max(1.0)).round() as i32;
-        let exp_h = ((FIXED_OVERLAY_H as f64) * factor.max(1.0)).round() as i32;
+    // Keep the transparent overlay HWND at stable FIXED_OVERLAY_W x FIXED_OVERLAY_H bounds
+    // (only adjust if scale_pct changes) so hovering/expanding never triggers SetWindowPos origin jumps,
+    // WM_SIZE WebView2 compositor flashes, or stale cachedRect mismatches.
+    if (prev_scale - scale_pct).abs() > 0.1 {
+        let factor = (scale_pct / 100.0).clamp(0.7, 1.5);
+        let fixed_w = ((FIXED_OVERLAY_W as f64) * factor.max(1.0)).round() as i32;
+        let fixed_h = ((FIXED_OVERLAY_H as f64) * factor.max(1.0)).round() as i32;
         let app_m = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(win) = app_m.get_webview_window("main") {
                 if let Ok(hwnd) = win.hwnd() {
-                    win32_overlay::resize_overlay_window_centered(hwnd.0 as isize, exp_w, exp_h);
+                    win32_overlay::resize_overlay_window_centered(hwnd.0 as isize, fixed_w, fixed_h);
                 }
             }
         });
-    } else {
-        schedule_compact_resize_if_collapsed(
-            app,
-            state.overlay.clone(),
-            state.window_size_gen.clone(),
-            my_gen,
-        );
     }
     Ok(())
 }
@@ -2005,7 +2009,17 @@ async fn stop_live_wallpaper(app: AppHandle, state: State<'_, AppState>) -> Resu
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let store = Arc::new(storage::AppStorage::open().expect("Failed to initialize SQLite storage"));
+    std::panic::set_hook(Box::new(|info| {
+        storage::log_diag(&format!("PANIC: {info}"));
+    }));
+
+    let store = match storage::AppStorage::open() {
+        Ok(s) => Arc::new(s),
+        Err(err) => {
+            storage::log_diag(&format!("Failed to initialize SQLite storage: {err}"));
+            return;
+        }
+    };
     let autostart_boot = win32_overlay::get_windows_autostart();
     let boot_settings = load_and_migrate_settings(&store, autostart_boot);
     #[cfg(windows)]
@@ -2125,13 +2139,13 @@ pub fn run() {
                 }
             }
 
-            // Safety fallback: show main window after 2500ms if frontend ready notification hasn't arrived yet
+            // Safety fallback: show main window after 1200ms if frontend ready notification hasn't arrived yet
             {
                 let fallback_app = app.handle().clone();
                 let fallback_ready = window_ready_shown.clone();
                 let fallback_ov = overlay.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                     if fallback_ready.swap(true, Ordering::SeqCst) {
                         return;
                     }
@@ -2140,21 +2154,18 @@ pub fn run() {
                         let app_m = fallback_app.clone();
                         let _ = fallback_app.run_on_main_thread(move || {
                             if let Some(win) = app_m.get_webview_window("main") {
-                                let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-                                if let Ok(hwnd) = win.hwnd() {
-                                    win32_overlay::show_window_no_activate(hwnd.0 as isize);
-                                }
+                                show_main_overlay_non_activating(&win);
                             }
                         });
                     }
                 });
             }
 
-            // Preload hidden Settings window ~2.5s after launch so opening Settings later is instant
+            // Preload hidden Settings window ~3.5s after launch so opening Settings later is instant
             {
                 let preload_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
                     let app_m = preload_app.clone();
                     let _ = preload_app.run_on_main_thread(move || {
                         ensure_settings_window_created(&app_m, "general", false);
@@ -2396,12 +2407,10 @@ pub fn run() {
                                 let app_m = hit_app.clone();
                                 let _ = hit_app.run_on_main_thread(move || {
                                     if let Some(win) = app_m.get_webview_window("main") {
-                                        if let Ok(h) = win.hwnd() {
-                                            if should_hide {
-                                                win32_overlay::hide_window_overlay(h.0 as isize);
-                                            } else {
-                                                win32_overlay::show_window_no_activate(h.0 as isize);
-                                            }
+                                        if should_hide {
+                                            hide_main_overlay(&win);
+                                        } else {
+                                            show_main_overlay_non_activating(&win);
                                         }
                                     }
                                 });
@@ -2411,9 +2420,7 @@ pub fn run() {
                             let app_m = hit_app.clone();
                             let _ = hit_app.run_on_main_thread(move || {
                                 if let Some(win) = app_m.get_webview_window("main") {
-                                    if let Ok(h) = win.hwnd() {
-                                        win32_overlay::show_window_no_activate(h.0 as isize);
-                                    }
+                                    show_main_overlay_non_activating(&win);
                                 }
                             });
                             hidden_by_fs = false;
@@ -2525,6 +2532,9 @@ pub fn run() {
                             let _ = hit_app.run_on_main_thread(move || {
                                 if let Some(win) = app_m.get_webview_window("main") {
                                     let _ = win.set_ignore_cursor_events(should_ignore);
+                                    if let Ok(hwnd) = win.hwnd() {
+                                        win32_overlay::ensure_overlay_topmost_toolwindow(hwnd.0 as isize);
+                                    }
                                 }
                             });
                             last_ignore = Some(should_ignore);
@@ -2649,39 +2659,71 @@ pub fn run() {
                 }
             }
 
-            let open_item = MenuItem::with_id(app, "toggle", "Показать / Скрыть остров", true, None::<&str>)?;
-            let settings_item = MenuItem::with_id(app, "settings", "Настройки", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Выйти из Island", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])?;
+            match (|| -> Result<TrayIcon, String> {
+                let open_item = MenuItem::with_id(app, "toggle", "Показать / Скрыть остров", true, None::<&str>)
+                    .map_err(|e| e.to_string())?;
+                let settings_item = MenuItem::with_id(app, "settings", "Настройки", true, None::<&str>)
+                    .map_err(|e| e.to_string())?;
+                let quit_item = MenuItem::with_id(app, "quit", "Выйти из Island", true, None::<&str>)
+                    .map_err(|e| e.to_string())?;
+                let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])
+                    .map_err(|e| e.to_string())?;
 
-            let mut tray_builder = TrayIconBuilder::new().menu(&menu);
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+                let icon = app
+                    .default_window_icon()
+                    .cloned()
+                    .unwrap_or_else(build_fallback_tray_icon);
+                let tray_ov = overlay.clone();
+                let tray_vis = visibility_gen.clone();
+                let tray_ov_click = overlay.clone();
+                let tray_vis_click = visibility_gen.clone();
+
+                TrayIconBuilder::with_id("main-tray")
+                    .icon(icon)
+                    .tooltip("Island")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(move |tray_icon, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app_handle = tray_icon.app_handle();
+                            toggle_island_visibility(app_handle, &tray_ov_click, &tray_vis_click, None);
+                        }
+                    })
+                    .on_menu_event(move |app_handle, event| match event.id.as_ref() {
+                        "toggle" => {
+                            toggle_island_visibility(app_handle, &tray_ov, &tray_vis, None);
+                        }
+                        "settings" => {
+                            let app_s = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = open_settings_window(app_s, None).await;
+                            });
+                        }
+                        "quit" => {
+                            cleanup_overlay_on_exit(app_handle);
+                            let app_exit = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                                app_exit.exit(0);
+                            });
+                        }
+                        _ => {}
+                    })
+                    .build(app)
+                    .map_err(|e| e.to_string())
+            })() {
+                Ok(tray) => {
+                    app.manage(TrayHolder(Mutex::new(Some(tray))));
+                }
+                Err(err) => {
+                    storage::log_diag(&format!("Tray creation warning: {err}"));
+                }
             }
-            let tray_ov = overlay.clone();
-            let tray_vis = visibility_gen.clone();
-            let _tray = tray_builder
-                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
-                    "toggle" => {
-                        toggle_island_visibility(app_handle, &tray_ov, &tray_vis, None);
-                    }
-                    "settings" => {
-                        let app_s = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = open_settings_window(app_s, None).await;
-                        });
-                    }
-                    "quit" => {
-                        cleanup_overlay_on_exit(app_handle);
-                        let app_exit = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-                            app_exit.exit(0);
-                        });
-                    }
-                    _ => {}
-                })
-                .build(app)?;
 
             Ok(())
         })
@@ -2760,5 +2802,10 @@ pub fn run() {
             stop_live_wallpaper,
         ])
         .run(tauri::generate_context!())
-        .expect("Error running Island Tauri application");
+    {
+        Ok(_) => {}
+        Err(err) => {
+            storage::log_diag(&format!("Error running Island Tauri application: {err}"));
+        }
+    }
 }

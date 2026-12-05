@@ -389,6 +389,17 @@ export function shouldHoverOpenIsland(params: {
   );
 }
 
+export function shouldScheduleAutoCloseOnDomLeave(params: {
+  isTauri: boolean;
+  expanded: boolean;
+  pinned: boolean;
+  modalOpen: boolean;
+  islandHidden: boolean;
+}): boolean {
+  if (params.isTauri) return false;
+  return params.expanded && !params.pinned && !params.modalOpen && !params.islandHidden;
+}
+
 export function shallowEqualMetrics(a: SystemMetrics, b: SystemMetrics): boolean {
   return (
     a.cpuPct === b.cpuPct &&

@@ -16,6 +16,7 @@ import {
   mergeUniqueById,
   computeIslandHitAndPull,
   shouldHoverOpenIsland,
+  shouldScheduleAutoCloseOnDomLeave,
   shallowEqualMetrics,
   shallowEqualMedia,
   applySettingsPatch,
@@ -206,6 +207,49 @@ test('shouldHoverOpenIsland suppresses auto-expand while a live card is displaye
       hasActiveCard: false,
     }),
     true
+  );
+});
+
+test('shouldScheduleAutoCloseOnDomLeave suppresses synthetic Tauri mouseleave and guards pinned/modal states', () => {
+  assert.equal(
+    shouldScheduleAutoCloseOnDomLeave({
+      isTauri: true,
+      expanded: true,
+      pinned: false,
+      modalOpen: false,
+      islandHidden: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldScheduleAutoCloseOnDomLeave({
+      isTauri: false,
+      expanded: true,
+      pinned: false,
+      modalOpen: false,
+      islandHidden: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldScheduleAutoCloseOnDomLeave({
+      isTauri: false,
+      expanded: true,
+      pinned: true,
+      modalOpen: false,
+      islandHidden: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldScheduleAutoCloseOnDomLeave({
+      isTauri: false,
+      expanded: true,
+      pinned: false,
+      modalOpen: true,
+      islandHidden: false,
+    }),
+    false
   );
 });
 

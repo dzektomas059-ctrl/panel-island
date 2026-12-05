@@ -35,6 +35,7 @@ import {
   shallowEqualMedia,
   shallowEqualMetrics,
   shouldHoverOpenIsland,
+  shouldScheduleAutoCloseOnDomLeave,
   type IslandRect,
 } from './lib/pureLogic';
 import { bridge, isTauriRuntime } from './lib/bridge';
@@ -463,15 +464,18 @@ export default function App() {
     if (!isTauri || isSettingsWindow || !loaded || readyNotifiedRef.current) return;
     let raf1 = 0;
     let raf2 = 0;
+    const fireReady = () => {
+      if (!readyNotifiedRef.current) {
+        readyNotifiedRef.current = true;
+        bridge.notifyIslandReady().catch(() => {});
+      }
+    };
+    const safetyTimer = window.setTimeout(fireReady, 50);
     raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        if (!readyNotifiedRef.current) {
-          readyNotifiedRef.current = true;
-          bridge.notifyIslandReady().catch(() => {});
-        }
-      });
+      raf2 = window.requestAnimationFrame(fireReady);
     });
     return () => {
+      window.clearTimeout(safetyTimer);
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
@@ -885,6 +889,11 @@ export default function App() {
     };
 
     const onDocumentMouseLeave = () => {
+      if (isTauri) {
+        // Win32 WS_EX_TRANSPARENT transitions emit synthetic WM_MOUSELEAVE while the cursor
+        // stays inside the Island; actual cursor exits are tracked by the native hit-test loop.
+        return;
+      }
       const wasPullActive = pullTargetRef.current.active;
       pullTargetRef.current.active = false;
       pullTargetRef.current.strength = 0;
@@ -896,7 +905,15 @@ export default function App() {
       if (st.autoHide && !st.expanded) {
         scheduleAutoHideSleep();
       }
-      if (st.expanded && !st.pinned && !st.modalOpen && !st.islandHidden) {
+      if (
+        shouldScheduleAutoCloseOnDomLeave({
+          isTauri,
+          expanded: st.expanded,
+          pinned: st.pinned,
+          modalOpen: st.modalOpen,
+          islandHidden: st.islandHidden,
+        })
+      ) {
         scheduleAutoClose();
       }
     };
@@ -1834,20 +1851,30 @@ export default function App() {
 
   // Keep cached target bounding box fresh whenever target dimensions or scale change (zero getBoundingClientRect in mousemove)
   useLayoutEffect(() => {
+    const refreshCachedRect = () => {
+      const el = bodyHitRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) {
+        cachedRectRef.current = {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      }
+    };
     cachedRectRef.current = null;
+    refreshCachedRect();
     const el = bodyHitRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    if (r.width > 0) {
-      cachedRectRef.current = {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-        width: r.width,
-        height: r.height,
-      };
-    }
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      refreshCachedRect();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [loaded, expanded, collapsedWidth, collapsedHeight, settings?.scalePct, islandHidden]);
 
   const handleExpandImmediate = useCallback(() => {
