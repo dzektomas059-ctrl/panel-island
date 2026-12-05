@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ChatThread,
   ClipboardItem,
+  InstalledAppItem,
   IslandSettings,
   LauncherShortcut,
   MediaTrackState,
@@ -42,6 +43,7 @@ export interface BootstrapPayload {
   settings: IslandSettings;
   controls: SystemControlsState;
   audio: AudioState;
+  osLocale?: string;
   clipboard: ClipboardItem[];
   shelf: ShelfItem[];
   notes: NoteFolder[];
@@ -395,6 +397,15 @@ export const bridge = {
     await fetch(`/api/reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
+  async listInstalledApps(forceRefresh = false): Promise<InstalledAppItem[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<InstalledAppItem[]>('list_installed_apps', { forceRefresh });
+    }
+    const res = await fetch(`/api/apps/installed?refresh=${forceRefresh ? '1' : '0'}`);
+    if (!res.ok) return [];
+    return res.json();
+  },
+
   async addShortcut(sc: Omit<LauncherShortcut, 'id'>): Promise<LauncherShortcut> {
     if (isTauriRuntime()) {
       return tauriInvoke<LauncherShortcut>('add_launcher_shortcut', { shortcut: sc });
@@ -404,6 +415,7 @@ export const bridge = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(sc),
     });
+    if (!res.ok) throw new Error('Не удалось добавить ярлык');
     return res.json();
   },
 
@@ -701,6 +713,12 @@ export const bridge = {
     return { originX: 0, originY: 0, scale: 1 };
   },
 
+  async notifyIslandReady(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('notify_island_ready');
+    }
+  },
+
   async syncIslandWindowState(state: {
     expanded: boolean;
     modalOpen: boolean;
@@ -751,5 +769,11 @@ export const bridge = {
       return tauriInvoke<boolean>('set_island_hidden', { hidden });
     }
     return hidden;
+  },
+
+  async quitApp(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('quit_app');
+    }
   },
 };

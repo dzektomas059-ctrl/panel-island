@@ -141,7 +141,17 @@ export interface LauncherShortcut {
   target: string;
   kind: 'app' | 'folder' | 'url';
   iconKey: string;
+  iconUrl?: string;
   hotkey?: string;
+}
+
+export interface InstalledAppItem {
+  id: string;
+  name: string;
+  target: string;
+  kind: 'app' | 'folder' | 'url';
+  source: 'start_menu' | 'desktop' | 'registry' | 'uwp' | 'system';
+  iconUrl?: string;
 }
 
 export interface ClipboardItem {

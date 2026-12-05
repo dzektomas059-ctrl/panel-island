@@ -16,22 +16,25 @@ use windows::Win32::System::Registry::{
 #[cfg(windows)]
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(windows)]
+use windows::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SW_SHOWNOACTIVATE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 #[cfg(windows)]
 static PREV_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
 static INPUT_FOCUS_ALLOWED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static APPBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 /// Applies topmost / toolwindow / non-activating overlay styles on startup.
-/// Always initializes display affinity with WDA_NONE (0) so the pill is never
-/// replaced by a solid black capture box on Windows screenshots.
 #[cfg(windows)]
 pub fn apply_overlay_window_styles(hwnd_raw: isize) {
     unsafe {
@@ -54,28 +57,31 @@ pub fn apply_overlay_window_styles(hwnd_raw: isize) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
         .ok();
-        SetWindowDisplayAffinity(hwnd, WDA_NONE).ok();
     }
 }
 
-/// Only called when the user explicitly toggles capture visibility in Settings.
+/// Applies capture visibility via SetWindowDisplayAffinity (`WDA_NONE` or `WDA_EXCLUDEFROMCAPTURE`,
+/// falling back to `WDA_MONITOR` on older Windows 10 builds < 2004).
 #[cfg(windows)]
 pub fn set_capture_visibility(hwnd_raw: isize, show_in_captures: bool) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
-        let affinity = if show_in_captures {
-            WDA_NONE
-        } else {
-            WINDOW_DISPLAY_AFFINITY(0x00000011)
-        };
-        SetWindowDisplayAffinity(hwnd, affinity).ok();
+        if show_in_captures {
+            SetWindowDisplayAffinity(hwnd, WDA_NONE).ok();
+        } else if SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x00000011)).is_err() {
+            SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(0x00000001)).ok();
+        }
     }
 }
 
-/// Sizes the fixed transparent overlay window once on startup (clamped to current monitor)
-/// and centers it flush at the top edge (`y = rcMonitor.top`), avoiding any resize during animations.
+/// Resizes the transparent overlay window (clamped to current monitor and scaled by window DPI)
+/// and centers it flush at the top edge (`y = rcMonitor.top`), skipping redundant `SetWindowPos` calls.
 #[cfg(windows)]
-pub fn init_fixed_overlay_window(hwnd_raw: isize, desired_w_logical: i32, desired_h_logical: i32) {
+pub fn resize_overlay_window_centered(
+    hwnd_raw: isize,
+    desired_w_logical: i32,
+    desired_h_logical: i32,
+) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut _);
         let dpi = GetDpiForWindow(hwnd).max(96) as f64;
@@ -88,8 +94,8 @@ pub fn init_fixed_overlay_window(hwnd_raw: isize, desired_w_logical: i32, desire
         if GetMonitorInfoW(monitor, &mut mi).as_bool() {
             let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(320);
             let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(240);
-            let phys_w = ((desired_w_logical.max(320) as f64 * scale).round() as i32).min(mon_w);
-            let phys_h = ((desired_h_logical.max(240) as f64 * scale).round() as i32).min(mon_h);
+            let phys_w = ((desired_w_logical.max(160) as f64 * scale).round() as i32).min(mon_w);
+            let phys_h = ((desired_h_logical.max(96) as f64 * scale).round() as i32).min(mon_h);
             let x = mi.rcMonitor.left + (mon_w - phys_w) / 2;
             let y = mi.rcMonitor.top;
 
@@ -114,6 +120,76 @@ pub fn init_fixed_overlay_window(hwnd_raw: isize, desired_w_logical: i32, desire
             )
             .ok();
         }
+    }
+}
+
+/// Sizes the overlay window on startup (clamped to current monitor) centered at the top edge.
+#[cfg(windows)]
+pub fn init_fixed_overlay_window(hwnd_raw: isize, desired_w_logical: i32, desired_h_logical: i32) {
+    resize_overlay_window_centered(hwnd_raw, desired_w_logical.max(320), desired_h_logical.max(240));
+}
+
+/// Reserves or releases a thin top notch strip in the Windows work area using SHAppBarMessage.
+#[cfg(windows)]
+pub fn set_notch_workarea(hwnd_raw: isize, enabled: bool, strip_height_logical: i32) {
+    const ABM_NEW: u32 = 0;
+    const ABM_REMOVE: u32 = 1;
+    const ABM_QUERYPOS: u32 = 2;
+    const ABM_SETPOS: u32 = 3;
+    const ABE_TOP: u32 = 1;
+
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let mut abd: APPBARDATA = std::mem::zeroed();
+        abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        abd.hWnd = hwnd;
+        abd.uCallbackMessage = 0x802A;
+        abd.uEdge = ABE_TOP;
+
+        if !enabled {
+            if APPBAR_REGISTERED.swap(false, Ordering::SeqCst) {
+                SHAppBarMessage(ABM_REMOVE, &mut abd);
+            }
+            return;
+        }
+
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96) as f64;
+        let scale = dpi / 96.0;
+        let phys_strip = ((strip_height_logical.max(24) as f64) * scale).round() as i32;
+
+        if !APPBAR_REGISTERED.swap(true, Ordering::SeqCst) {
+            SHAppBarMessage(ABM_NEW, &mut abd);
+        }
+
+        abd.rc = RECT {
+            left: mi.rcMonitor.left,
+            top: mi.rcMonitor.top,
+            right: mi.rcMonitor.right,
+            bottom: mi.rcMonitor.top + phys_strip,
+        };
+        SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+        abd.rc.bottom = abd.rc.top + phys_strip;
+        SHAppBarMessage(ABM_SETPOS, &mut abd);
+
+        // Re-assert topmost so Island sits cleanly inside the reserved top notch strip
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .ok();
     }
 }
 
@@ -246,39 +322,133 @@ pub fn is_foreground_fullscreen(self_hwnd_raw: isize) -> bool {
         if fg.0.is_null() || fg.0 as isize == self_hwnd_raw {
             return false;
         }
-        let mut cls = [0u16; 64];
-        let len = GetClassNameW(fg, &mut cls);
-        let class_name = String::from_utf16_lossy(&cls[..len as usize]);
-        if class_name == "Progman" || class_name == "WorkerW" || class_name == "Shell_TrayWnd" {
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
             return false;
         }
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid != 0 && fg_pid == std::process::id() {
+            return false;
+        }
+
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(fg, &mut cls);
+        let class_name = String::from_utf16_lossy(&cls[..(len.max(0) as usize).min(cls.len())]);
+        if matches!(
+            class_name.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+        ) {
+            return false;
+        }
+
+        let self_hwnd = HWND(self_hwnd_raw as *mut _);
+        let self_mon = MonitorFromWindow(self_hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+        if self_mon.0 != fg_mon.0 {
+            return false;
+        }
+
         let mut rect = RECT::default();
         if GetWindowRect(fg, &mut rect).is_err() {
             return false;
         }
-        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(fg_mon, &mut mi).as_bool() {
+            return false;
+        }
+        rect.left <= mi.rcMonitor.left + 1
+            && rect.top <= mi.rcMonitor.top + 1
+            && rect.right >= mi.rcMonitor.right - 1
+            && rect.bottom >= mi.rcMonitor.bottom - 1
+    }
+}
+
+/// Checks if the cursor is within `band_h_px` of the top edge of Island's own monitor.
+/// When `center_half_w_px` is `Some(w)`, also restricts horizontally around the monitor center.
+#[cfg(windows)]
+pub fn is_cursor_near_island_top(
+    self_hwnd_raw: isize,
+    band_h_px: i32,
+    center_half_w_px: Option<i32>,
+) -> bool {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let hwnd = HWND(self_hwnd_raw as *mut _);
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return pt.y <= band_h_px;
+        }
+        if pt.x < mi.rcMonitor.left
+            || pt.x > mi.rcMonitor.right
+            || pt.y < mi.rcMonitor.top
+            || pt.y > mi.rcMonitor.top + band_h_px
+        {
             return false;
         }
-        rect.left <= mi.rcMonitor.left
-            && rect.top <= mi.rcMonitor.top
-            && rect.right >= mi.rcMonitor.right
-            && rect.bottom >= mi.rcMonitor.bottom
+        if let Some(half_w) = center_half_w_px {
+            let center_x = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+            return (pt.x - center_x).abs() <= half_w;
+        }
+        true
     }
 }
 
 #[cfg(windows)]
-pub fn is_cursor_at_top_edge(threshold_px: i32) -> bool {
+pub fn get_windows_ui_locale() -> String {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+
     unsafe {
-        let mut pt = POINT::default();
-        if GetCursorPos(&mut pt).is_ok() {
-            return pt.y <= threshold_px;
+        let subkey: Vec<u16> = "Control Panel\\International\0".encode_utf16().collect();
+        let val_name: Vec<u16> = "LocaleName\0".encode_utf16().collect();
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        ) == ERROR_SUCCESS
+        {
+            let mut buf = [0u16; 32];
+            let mut byte_len = (buf.len() * 2) as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_name.as_ptr()),
+                None,
+                None,
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut byte_len),
+            ) == ERROR_SUCCESS;
+            let _ = RegCloseKey(hkey);
+            if ok && byte_len >= 2 {
+                let u16_len = ((byte_len as usize) / 2).min(buf.len());
+                let nul_pos = buf[..u16_len].iter().position(|&c| c == 0).unwrap_or(u16_len);
+                let s = OsString::from_wide(&buf[..nul_pos])
+                    .to_string_lossy()
+                    .trim()
+                    .to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
         }
-        false
+        "ru-RU".to_string()
     }
 }
 
@@ -303,7 +473,9 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
         }
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let quoted = format!("\"{}\"", exe.display());
+            let path_str = exe.to_string_lossy();
+            let clean_path = path_str.strip_prefix("\\\\?\\").unwrap_or(&path_str);
+            let quoted = format!("\"{clean_path}\"");
             let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
             let byte_slice = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
             let set_res = RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), None, REG_SZ, Some(byte_slice));
@@ -347,7 +519,7 @@ pub fn get_windows_autostart() -> bool {
             None,
             Some(&mut data_len),
         ) == ERROR_SUCCESS
-            && data_len > 0;
+            && data_len > 2;
         let _ = RegCloseKey(hkey);
         exists
     }
@@ -358,7 +530,16 @@ pub fn apply_overlay_window_styles(_hwnd_raw: isize) {}
 #[cfg(not(windows))]
 pub fn set_capture_visibility(_hwnd_raw: isize, _show_in_captures: bool) {}
 #[cfg(not(windows))]
+pub fn resize_overlay_window_centered(
+    _hwnd_raw: isize,
+    _desired_w_logical: i32,
+    _desired_h_logical: i32,
+) {
+}
+#[cfg(not(windows))]
 pub fn init_fixed_overlay_window(_hwnd_raw: isize, _desired_w_logical: i32, _desired_h_logical: i32) {}
+#[cfg(not(windows))]
+pub fn set_notch_workarea(_hwnd_raw: isize, _enabled: bool, _strip_height_logical: i32) {}
 #[cfg(not(windows))]
 pub fn show_window_no_activate(_hwnd_raw: isize) {}
 #[cfg(not(windows))]
@@ -383,8 +564,16 @@ pub fn is_foreground_fullscreen(_self_hwnd_raw: isize) -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn is_cursor_at_top_edge(_threshold_px: i32) -> bool {
+pub fn is_cursor_near_island_top(
+    _self_hwnd_raw: isize,
+    _band_h_px: i32,
+    _center_half_w_px: Option<i32>,
+) -> bool {
     false
+}
+#[cfg(not(windows))]
+pub fn get_windows_ui_locale() -> String {
+    "ru-RU".to_string()
 }
 #[cfg(not(windows))]
 pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> {

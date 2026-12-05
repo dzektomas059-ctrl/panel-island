@@ -14,17 +14,16 @@
       {
         "label": "main",
         "title": "Island",
-        "width": 1280,
-        "height": 700,
+        "width": 930,
+        "height": 510,
         "resizable": false,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "visible": true,
+        "visible": false,
         "shadow": false,
-        "focus": false,
-        "additionalBrowserArgs": "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        "focus": false
       }
     ],
     "security": {

@@ -88,6 +88,61 @@ function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function computeTimerRemainingSec(timer: TimerState): number {
+  if (timer.running && timer.endTimeMs != null) {
+    return Math.max(0, Math.round((timer.endTimeMs - Date.now()) / 1000));
+  }
+  return Math.max(0, timer.remainingSec);
+}
+
+const PillTimerContent: React.FC<{
+  timer: TimerState;
+  weatherCode?: string;
+  showSeconds: boolean;
+  tempStr: string;
+}> = React.memo(({ timer, weatherCode, showSeconds, tempStr }) => {
+  const [remainingSec, setRemainingSec] = useState(() => computeTimerRemainingSec(timer));
+
+  useEffect(() => {
+    setRemainingSec(computeTimerRemainingSec(timer));
+    if (!timer.running || timer.endTimeMs == null) return;
+    const id = window.setInterval(() => {
+      const next = computeTimerRemainingSec(timer);
+      setRemainingSec((prev) => (prev === next ? prev : next));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timer.running, timer.endTimeMs, timer.remainingSec, timer.totalSec]);
+
+  const timerProgress =
+    timer.totalSec > 0 ? Math.max(0, Math.min(1, remainingSec / timer.totalSec)) : 0;
+
+  return (
+    <>
+      <WeatherMiniIcon code={weatherCode} />
+      <span className="text-[12.5px] font-medium text-[#F5A623] max-w-[90px] truncate">{timer.label}</span>
+      <svg width="16" height="16" viewBox="0 0 20 20" className="-rotate-90 shrink-0">
+        <circle cx="10" cy="10" r="7.5" fill="none" stroke="rgba(245,166,35,0.2)" strokeWidth="2.4" />
+        <circle
+          cx="10"
+          cy="10"
+          r="7.5"
+          fill="none"
+          stroke="#F5A623"
+          strokeWidth="2.4"
+          strokeDasharray={2 * Math.PI * 7.5}
+          strokeDashoffset={2 * Math.PI * 7.5 * (1 - timerProgress)}
+          strokeLinecap="round"
+        />
+      </svg>
+      <span className="text-[13px] font-semibold tabular-nums text-[#F5A623]">
+        {formatDuration(remainingSec)}
+      </span>
+      <PillClock showSeconds={showSeconds} className="text-[13px] font-medium tabular-nums opacity-80" />
+      <span className="text-[12.5px] tabular-nums opacity-70">{tempStr}</span>
+    </>
+  );
+});
+
 const PillClock: React.FC<{ showSeconds: boolean; className?: string }> = React.memo(
   ({ showSeconds, className = 'text-[13px] font-semibold tracking-tight tabular-nums' }) => {
     const [clockStr, setClockStr] = useState(() => formatClock(new Date(), showSeconds));
@@ -256,9 +311,6 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
     );
   }
 
-  const timerProgress =
-    timer.totalSec > 0 ? Math.max(0, Math.min(1, timer.remainingSec / timer.totalSec)) : 0;
-
   return (
     <div
       data-testid="collapsed-pill"
@@ -377,29 +429,12 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
 
       {/* 5. Active Timer with label */}
       {pillState === 'timer' && (
-        <>
-          <WeatherMiniIcon code={weather?.conditionCode} />
-          <span className="text-[12.5px] font-medium text-[#F5A623] max-w-[90px] truncate">{timer.label}</span>
-          <svg width="16" height="16" viewBox="0 0 20 20" className="-rotate-90 shrink-0">
-            <circle cx="10" cy="10" r="7.5" fill="none" stroke="rgba(245,166,35,0.2)" strokeWidth="2.4" />
-            <circle
-              cx="10"
-              cy="10"
-              r="7.5"
-              fill="none"
-              stroke="#F5A623"
-              strokeWidth="2.4"
-              strokeDasharray={2 * Math.PI * 7.5}
-              strokeDashoffset={2 * Math.PI * 7.5 * (1 - timerProgress)}
-              strokeLinecap="round"
-            />
-          </svg>
-          <span className="text-[13px] font-semibold tabular-nums text-[#F5A623]">
-            {formatDuration(timer.remainingSec)}
-          </span>
-          <PillClock showSeconds={settings.showSeconds} className="text-[13px] font-medium tabular-nums opacity-80" />
-          <span className="text-[12.5px] tabular-nums opacity-70">{tempStr}</span>
-        </>
+        <PillTimerContent
+          timer={timer}
+          weatherCode={weather?.conditionCode}
+          showSeconds={settings.showSeconds}
+          tempStr={tempStr}
+        />
       )}
 
       {/* 6. Privacy Mic / Cam */}

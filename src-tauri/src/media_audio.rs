@@ -90,7 +90,17 @@ impl ExternalMediaHub {
         let guard = self.latest.lock().ok()?;
         let (ts, info) = guard.as_ref()?;
         if now_ms - *ts <= 60_000 && !info.title.is_empty() {
-            Some(info.clone())
+            let mut out = info.clone();
+            if out.is_playing {
+                let elapsed = ((now_ms - *ts).max(0) as f64) / 1000.0;
+                let advanced = out.position_sec + elapsed;
+                out.position_sec = if out.duration_sec > 0.0 {
+                    advanced.min(out.duration_sec)
+                } else {
+                    advanced
+                };
+            }
+            Some(out)
         } else {
             None
         }
@@ -362,8 +372,88 @@ pub fn stop_cpal_capture_to_wav_base64(
     Ok(Some(base64::engine::general_purpose::STANDARD.encode(wav)))
 }
 
-static COVER_CACHE: std::sync::LazyLock<Mutex<Option<(String, String, String)>>> =
-    std::sync::LazyLock::new(|| Mutex::new(None));
+#[cfg(windows)]
+#[derive(Clone)]
+struct CachedCoverEntry {
+    cover_url: String,
+    accent_color: String,
+    bytes_hash: u64,
+    last_used: u64,
+    fetched_at: std::time::Instant,
+}
+
+#[cfg(windows)]
+static COVER_CACHE: std::sync::LazyLock<Mutex<std::collections::HashMap<String, CachedCoverEntry>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(windows)]
+static COVER_CACHE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(windows)]
+fn hash_bytes_fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+pub fn media_snapshot_changed(prev: &MediaSnapshotEnvelope, next: &MediaSnapshotEnvelope) -> bool {
+    let same_track_meta = |a: &SmtcMediaInfo, b: &SmtcMediaInfo| {
+        a.id == b.id
+            && a.source_app == b.source_app
+            && a.title == b.title
+            && a.artist == b.artist
+            && a.album == b.album
+            && a.cover_url == b.cover_url
+            && a.accent_color == b.accent_color
+            && a.is_playing == b.is_playing
+            && a.volume == b.volume
+            && (a.duration_sec - b.duration_sec).abs() < 0.5
+            && (if a.is_playing {
+                (a.position_sec - b.position_sec).abs() < 1.2
+            } else {
+                (a.position_sec - b.position_sec).abs() < 0.35
+            })
+    };
+
+    let active_same = match (&prev.active, &next.active) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_track_meta(a, b),
+        _ => false,
+    };
+    if !active_same {
+        return true;
+    }
+    if prev.sessions.len() != next.sessions.len() {
+        return true;
+    }
+    !prev
+        .sessions
+        .iter()
+        .zip(next.sessions.iter())
+        .all(|(a, b)| same_track_meta(a, b))
+}
+
+#[cfg(windows)]
+static SMTC_CLOCK_FALLBACK: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<String, (String, String, i64, bool, std::time::Instant)>>,
+> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(windows)]
+static SMTC_SEEK_OVERRIDE: std::sync::LazyLock<
+    Mutex<Option<(String, i64, f64, std::time::Instant)>>,
+> = std::sync::LazyLock::new(|| Mutex::new(None));
+
+#[cfg(windows)]
+fn current_windows_filetime_ticks() -> i64 {
+    const EPOCH_DIFF_TICKS: i64 = 116_444_736_000_000_000;
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (dur.as_secs() as i64) * 10_000_000 + (dur.subsec_nanos() as i64) / 100 + EPOCH_DIFF_TICKS
+}
 
 fn friendly_source_app(raw: &str) -> String {
     let lower = raw.to_lowercase();
@@ -505,10 +595,17 @@ fn read_smtc_session_info(
     let source_app = friendly_source_app(&raw_source);
 
     let cache_key = format!("{raw_source}|{title}|{artist}");
-    let cached = COVER_CACHE.lock().ok().and_then(|g| {
-        g.as_ref()
-            .filter(|(k, _, _)| k == &cache_key)
-            .map(|(_, c, a)| (c.clone(), a.clone()))
+    let seq_now = COVER_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let cached = COVER_CACHE.lock().ok().and_then(|mut map| {
+        if let Some(entry) = map.get_mut(&cache_key) {
+            if !entry.cover_url.is_empty()
+                || entry.fetched_at.elapsed() < std::time::Duration::from_millis(2500)
+            {
+                entry.last_used = seq_now;
+                return Some((entry.cover_url.clone(), entry.accent_color.clone()));
+            }
+        }
+        None
     });
 
     let (cover_url, accent_color) = if let Some((c, a)) = cached {
@@ -516,6 +613,7 @@ fn read_smtc_session_info(
     } else {
         let mut c_url = String::new();
         let mut acc = "#E11D64".to_string();
+        let mut bytes_hash = 0u64;
         if let Ok(thumb_ref) = props.Thumbnail() {
             if let Ok(op) = thumb_ref.OpenReadAsync() {
                 if let Ok(info) = op.cast::<IAsyncInfo>() {
@@ -531,10 +629,35 @@ fn read_smtc_session_info(
                                                     let _ = load_op.GetResults();
                                                     let mut buf = vec![0u8; size as usize];
                                                     if reader.ReadBytes(&mut buf).is_ok() {
-                                                        acc = extract_dominant_hex(&buf);
-                                                        let b64 = base64::engine::general_purpose::STANDARD
-                                                            .encode(&buf);
-                                                        c_url = format!("data:image/png;base64,{b64}");
+                                                        bytes_hash = hash_bytes_fnv1a(&buf);
+                                                        let reused = COVER_CACHE
+                                                            .lock()
+                                                            .ok()
+                                                            .and_then(|map| {
+                                                                map.values()
+                                                                    .find(|e| {
+                                                                        e.bytes_hash == bytes_hash
+                                                                            && !e.cover_url.is_empty()
+                                                                    })
+                                                                    .map(|e| {
+                                                                        (
+                                                                            e.cover_url.clone(),
+                                                                            e.accent_color.clone(),
+                                                                        )
+                                                                    })
+                                                            });
+                                                        if let Some((rc, ra)) = reused {
+                                                            c_url = rc;
+                                                            acc = ra;
+                                                        } else {
+                                                            acc = extract_dominant_hex(&buf);
+                                                            let b64 =
+                                                                base64::engine::general_purpose::STANDARD
+                                                                    .encode(&buf);
+                                                            c_url = format!(
+                                                                "data:image/png;base64,{b64}"
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }
@@ -547,8 +670,26 @@ fn read_smtc_session_info(
                 }
             }
         }
-        if let Ok(mut g) = COVER_CACHE.lock() {
-            *g = Some((cache_key, c_url.clone(), acc.clone()));
+        if let Ok(mut map) = COVER_CACHE.lock() {
+            if map.len() >= 32 && !map.contains_key(&cache_key) {
+                if let Some(oldest_k) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_used)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_k);
+                }
+            }
+            map.insert(
+                cache_key,
+                CachedCoverEntry {
+                    cover_url: c_url.clone(),
+                    accent_color: acc.clone(),
+                    bytes_hash,
+                    last_used: seq_now,
+                    fetched_at: std::time::Instant::now(),
+                },
+            );
         }
         (c_url, acc)
     };
@@ -556,8 +697,104 @@ fn read_smtc_session_info(
     let is_playing = playback.PlaybackStatus().ok()
         == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
 
-    let pos_ticks = timeline.Position().map(|d| d.Duration).unwrap_or(0);
-    let end_ticks = timeline.EndTime().map(|d| d.Duration).unwrap_or(0);
+    let start_ticks = timeline.StartTime().map(|d| d.Duration).unwrap_or(0).max(0);
+    let end_ticks = timeline.EndTime().map(|d| d.Duration).unwrap_or(0).max(0);
+    let max_seek_ticks = timeline.MaxSeekTime().map(|d| d.Duration).unwrap_or(0).max(0);
+    let raw_pos_ticks = timeline.Position().map(|d| d.Duration).unwrap_or(0).max(0);
+    let updated_ticks = timeline
+        .LastUpdatedTime()
+        .map(|dt| dt.UniversalTime)
+        .unwrap_or(0);
+
+    let effective_end_ticks = if end_ticks > start_ticks {
+        end_ticks
+    } else {
+        max_seek_ticks
+    };
+    let duration_sec = ((effective_end_ticks - start_ticks).max(0) as f64) / 10_000_000.0;
+    let base_pos_ticks = (raw_pos_ticks - start_ticks).max(0);
+    let base_pos_sec = (base_pos_ticks as f64) / 10_000_000.0;
+
+    // SMTC Timeline.Position is only a snapshot at LastUpdatedTime, so project live elapsed time while playing.
+    const UNIX_EPOCH_FILETIME_TICKS: i64 = 116_444_736_000_000_000;
+    let now_ticks = current_windows_filetime_ticks();
+
+    let seek_override = SMTC_SEEK_OVERRIDE.lock().ok().and_then(|mut guard| {
+        if let Some((ref ov_id, ov_issued_ft, ov_sec, ov_instant)) = *guard {
+            if ov_instant.elapsed() >= std::time::Duration::from_millis(1400) {
+                *guard = None;
+            } else if ov_id == &raw_source {
+                if updated_ticks <= ov_issued_ft {
+                    let extra = if is_playing {
+                        ov_instant.elapsed().as_secs_f64()
+                    } else {
+                        0.0
+                    };
+                    return Some((ov_sec + extra).max(0.0));
+                }
+                *guard = None;
+            }
+        }
+        None
+    });
+
+    let raw_computed_sec = if let Some(ov_pos) = seek_override {
+        ov_pos
+    } else if !is_playing {
+        if let Ok(mut map) = SMTC_CLOCK_FALLBACK.lock() {
+            map.insert(
+                raw_source.clone(),
+                (
+                    title.clone(),
+                    artist.clone(),
+                    raw_pos_ticks,
+                    false,
+                    std::time::Instant::now(),
+                ),
+            );
+        }
+        base_pos_sec
+    } else if updated_ticks > UNIX_EPOCH_FILETIME_TICKS {
+        let elapsed_sec = ((now_ticks - updated_ticks).max(0) as f64) / 10_000_000.0;
+        base_pos_sec + elapsed_sec
+    } else {
+        // Fallback if a player leaves LastUpdatedTime unset (0): track elapsed locally since anchor changed.
+        let elapsed_sec = SMTC_CLOCK_FALLBACK
+            .lock()
+            .ok()
+            .map(|mut map| {
+                let now_inst = std::time::Instant::now();
+                let entry = map.entry(raw_source.clone()).or_insert_with(|| {
+                    (
+                        title.clone(),
+                        artist.clone(),
+                        raw_pos_ticks,
+                        true,
+                        now_inst,
+                    )
+                });
+                if entry.0 != title || entry.1 != artist || entry.2 != raw_pos_ticks || !entry.3 {
+                    *entry = (
+                        title.clone(),
+                        artist.clone(),
+                        raw_pos_ticks,
+                        true,
+                        now_inst,
+                    );
+                    0.0
+                } else {
+                    entry.4.elapsed().as_secs_f64()
+                }
+            })
+            .unwrap_or(0.0);
+        base_pos_sec + elapsed_sec
+    };
+
+    let position_sec = if duration_sec > 0.0 {
+        raw_computed_sec.clamp(0.0, duration_sec)
+    } else {
+        raw_computed_sec.max(0.0)
+    };
 
     Some(SmtcMediaInfo {
         id: raw_source,
@@ -568,8 +805,8 @@ fn read_smtc_session_info(
         cover_url,
         accent_color,
         is_playing,
-        position_sec: (pos_ticks as f64) / 10_000_000.0,
-        duration_sec: (end_ticks as f64) / 10_000_000.0,
+        position_sec,
+        duration_sec,
         volume: master_vol,
     })
 }
@@ -779,6 +1016,114 @@ pub fn query_media_snapshot(
     MediaSnapshotEnvelope { active, sessions }
 }
 
+#[cfg(windows)]
+pub fn start_smtc_event_listener(notify: Arc<tokio::sync::Notify>) {
+    let _ = std::thread::Builder::new()
+        .name("smtc-events".into())
+        .spawn(move || {
+            use windows::core::Interface;
+            use windows::Foundation::{IAsyncInfo, TypedEventHandler};
+            use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+
+            let mut manager_opt = None;
+            for _ in 0..8 {
+                if let Ok(mgr_op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
+                    if let Ok(mgr_info) = mgr_op.cast::<IAsyncInfo>() {
+                        if wait_info_timeout(&mgr_info, 1500) {
+                            if let Ok(mgr) = mgr_op.GetResults() {
+                                manager_opt = Some(mgr);
+                                break;
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+            }
+            let Some(manager) = manager_opt else {
+                return;
+            };
+
+            let worker_thread = std::thread::current();
+            let rebind_needed = Arc::new(AtomicBool::new(true));
+
+            let rebind_cur = rebind_needed.clone();
+            let thr_cur = worker_thread.clone();
+            let n_cur = notify.clone();
+            let _tok_cur = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                rebind_cur.store(true, Ordering::Release);
+                thr_cur.unpark();
+                n_cur.notify_one();
+                Ok(())
+            }));
+
+            let rebind_sess = rebind_needed.clone();
+            let thr_sess = worker_thread.clone();
+            let n_sess = notify.clone();
+            let _tok_sess = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                rebind_sess.store(true, Ordering::Release);
+                thr_sess.unpark();
+                n_sess.notify_one();
+                Ok(())
+            }));
+
+            let mut attached = Vec::new();
+
+            loop {
+                while !rebind_needed.swap(false, Ordering::AcqRel) {
+                    std::thread::park_timeout(std::time::Duration::from_secs(30));
+                }
+
+                for (sess, t_m, t_p, t_t) in attached.drain(..) {
+                    if let Some(tok) = t_m {
+                        let _ = sess.RemoveMediaPropertiesChanged(tok);
+                    }
+                    if let Some(tok) = t_p {
+                        let _ = sess.RemovePlaybackInfoChanged(tok);
+                    }
+                    if let Some(tok) = t_t {
+                        let _ = sess.RemoveTimelinePropertiesChanged(tok);
+                    }
+                }
+
+                if let Ok(list) = manager.GetSessions() {
+                    let count = list.Size().unwrap_or(0).min(12);
+                    for idx in 0..count {
+                        if let Ok(sess) = list.GetAt(idx) {
+                            let n1 = notify.clone();
+                            let t_m = sess
+                                .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                                    n1.notify_one();
+                                    Ok(())
+                                }))
+                                .ok();
+                            let n2 = notify.clone();
+                            let t_p = sess
+                                .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                                    n2.notify_one();
+                                    Ok(())
+                                }))
+                                .ok();
+                            let n3 = notify.clone();
+                            let t_t = sess
+                                .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                                    n3.notify_one();
+                                    Ok(())
+                                }))
+                                .ok();
+                            attached.push((sess, t_m, t_p, t_t));
+                        }
+                    }
+                }
+                notify.notify_one();
+            }
+        });
+}
+
 #[cfg(not(windows))]
 pub fn query_media_snapshot(
     _preferred_id: Option<&str>,
@@ -792,6 +1137,9 @@ pub fn query_media_snapshot(
     }
     MediaSnapshotEnvelope::default()
 }
+
+#[cfg(not(windows))]
+pub fn start_smtc_event_listener(_notify: Arc<tokio::sync::Notify>) {}
 
 #[cfg(windows)]
 fn send_media_key_win32(command: &str) {
@@ -898,6 +1246,9 @@ pub fn send_smtc_command(
                                 }
                             }
                             "next" => {
+                                if let Ok(mut g) = SMTC_SEEK_OVERRIDE.lock() {
+                                    *g = None;
+                                }
                                 if let Ok(op) = session.TrySkipNextAsync() {
                                     if let Ok(info) = op.cast::<IAsyncInfo>() {
                                         let _ = wait_info_timeout(&info, 900);
@@ -906,6 +1257,9 @@ pub fn send_smtc_command(
                                 }
                             }
                             "prev" => {
+                                if let Ok(mut g) = SMTC_SEEK_OVERRIDE.lock() {
+                                    *g = None;
+                                }
                                 if let Ok(op) = session.TrySkipPreviousAsync() {
                                     if let Ok(info) = op.cast::<IAsyncInfo>() {
                                         let _ = wait_info_timeout(&info, 900);
@@ -915,11 +1269,32 @@ pub fn send_smtc_command(
                             }
                             "seek" => {
                                 if let Some(sec) = position_sec {
-                                    let ticks = (sec.max(0.0) * 10_000_000.0) as i64;
+                                    let clamped = sec.max(0.0);
+                                    let sess_id = session
+                                        .SourceAppUserModelId()
+                                        .ok()
+                                        .map(|s| s.to_string())
+                                        .unwrap_or_default();
+                                    let issued_ft = current_windows_filetime_ticks();
+                                    let start_offset = session
+                                        .GetTimelineProperties()
+                                        .ok()
+                                        .and_then(|t| t.StartTime().ok())
+                                        .map(|d| d.Duration.max(0))
+                                        .unwrap_or(0);
+                                    let ticks = start_offset + (clamped * 10_000_000.0) as i64;
                                     if let Ok(op) = session.TryChangePlaybackPositionAsync(ticks) {
                                         if let Ok(info) = op.cast::<IAsyncInfo>() {
                                             let _ = wait_info_timeout(&info, 900);
                                             let _ = op.GetResults();
+                                        }
+                                    }
+                                    if !sess_id.is_empty() {
+                                        if let Ok(mut map) = SMTC_CLOCK_FALLBACK.lock() {
+                                            map.remove(&sess_id);
+                                        }
+                                        if let Ok(mut g) = SMTC_SEEK_OVERRIDE.lock() {
+                                            *g = Some((sess_id, issued_ft, clamped, std::time::Instant::now()));
                                         }
                                     }
                                 }

@@ -102,6 +102,122 @@ const DEFAULT_METRICS: SystemMetrics = {
   hostname: 'DESKTOP',
 };
 
+const FALLBACK_CITY: WeatherCity = {
+  id: 'city-moscow',
+  name: 'Москва',
+  country: 'RU',
+  lat: 55.7558,
+  lon: 37.6173,
+};
+
+const FALLBACK_CONTROLS: SystemControlsState = {
+  wifiEnabled: false,
+  wifiSsid: '',
+  wifiNetworks: [],
+  bluetoothEnabled: false,
+  bluetoothDevices: [],
+  windowsDarkTheme: true,
+  vpnConnected: false,
+  vpnProvider: 'VPN',
+  vpnCountry: '',
+  vpnIp: '',
+  monitors: [],
+};
+
+const FALLBACK_AUDIO: AudioState = {
+  masterVolume: 62,
+  muted: false,
+  micMuted: false,
+  activeDeviceId: '',
+  devices: [],
+  sessions: [],
+  inputDevices: [],
+  selectedInputId: '',
+};
+
+const FALLBACK_SETTINGS: IslandSettings = {
+  language: 'ru',
+  theme: 'dark',
+  accentColor: '#6E87FF',
+  scalePct: 100,
+  collapsedOpacity: 96,
+  expandedOpacity: 98,
+  autoStart: false,
+  hideInFullscreen: true,
+  peekOverFullscreen: false,
+  showInCaptures: true,
+  gpuAcceleration: true,
+  autoHide: false,
+  throughMode: false,
+  notchMode: false,
+  hoverOpenDelayMs: 105,
+  showSeconds: false,
+  character: 'liquid',
+  characterScale: 100,
+  keepLiquidEdgeWithCharacter: true,
+  holidayMode: 'off',
+  holidaySnowOnScreen: false,
+  holidayGarland: true,
+  musicPillStyle: 'compact',
+  lyricsEnabled: true,
+  liveEvents: {
+    liquid_default: true,
+    clock_battery: true,
+    music: true,
+    system_load: true,
+    timer: true,
+    privacy_mic_cam: true,
+    voice_to_text: true,
+    screen_record: true,
+    download: true,
+    shelf_files: true,
+    character: true,
+    holiday: true,
+  },
+  clipboardLimit: 200,
+  clipboardRetentionDays: 30,
+  clipboardAutoPaste: true,
+  clipboardIgnoredApps: ['KeePassXC.exe', '1Password.exe', 'Bitwarden.exe'],
+  enabledTabs: ['home', 'clipboard', 'shelf', 'text', 'chat', 'note', 'weather', 'controls'],
+  homeShowPlayer: true,
+  homeShowVolume: true,
+  homeShowActions: true,
+  homeShowLauncher: true,
+  githubRepo: 'exuupery/island',
+  ai: {
+    provider: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+    hasKey: false,
+    proxyUrl: '',
+    webMode: 'island',
+  },
+  stt: {
+    provider: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'whisper-large-v3-turbo',
+    useAiKey: true,
+    hasKey: false,
+    language: 'auto',
+    autoPaste: true,
+  },
+  hotkeys: [
+    { id: 'toggle_island', action: 'Показать / скрыть остров', keys: 'Ctrl+Alt+Space' },
+    { id: 'command_bar', action: 'Командная строка', keys: 'Alt+Space' },
+    { id: 'ai_chat', action: 'Чат ИИ', keys: 'Ctrl+Alt+A' },
+    { id: 'voice_to_text', action: 'Голос в текст', keys: 'Ctrl+Alt+D' },
+    { id: 'clipboard', action: 'История буфера', keys: 'Ctrl+Alt+V' },
+    { id: 'screenshot_region', action: 'Скриншот области', keys: 'Ctrl+Alt+S' },
+    { id: 'screenshot_full', action: 'Скриншот экрана', keys: 'Ctrl+Alt+Shift+S' },
+    { id: 'ocr', action: 'Текст с экрана (OCR)', keys: 'Ctrl+Alt+O' },
+    { id: 'qr_scan', action: 'QR-код с экрана', keys: 'Ctrl+Alt+Q' },
+    { id: 'color_picker', action: 'Пипетка', keys: 'Ctrl+Alt+C' },
+    { id: 'screen_record', action: 'Запись экрана', keys: 'Ctrl+Alt+R' },
+    { id: 'plain_paste', action: 'Вставить чистый текст', keys: 'Ctrl+Alt+Shift+V' },
+    { id: 'mic_mute', action: 'Микрофон вкл/выкл', keys: 'Ctrl+Alt+M' },
+  ],
+};
+
 function matchesShortcut(e: KeyboardEvent, bindingStr: string): boolean {
   const parts = bindingStr
     .split('+')
@@ -135,6 +251,7 @@ export default function App() {
   const [expanded, setExpanded] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [activeTab, setActiveTab] = useState<IslandTabId>('home');
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<IslandTabId, boolean>>>({ home: true });
   const [settingsOpen, setSettingsOpen] = useState(isSettingsWindow);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(initialSectionParam);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -154,6 +271,12 @@ export default function App() {
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [pendingChatPrompt, setPendingChatPrompt] = useState<{ id: number; text: string } | null>(null);
+  const [osLocale, setOsLocale] = useState<string | undefined>(undefined);
+  const [prefersLight, setPrefersLight] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false
+  );
 
   const [textDraft, setTextDraft] = useState('');
   const [media, setMedia] = useState<MediaTrackState>(isTauri ? DEFAULT_MEDIA : WEB_DEMO_MEDIA);
@@ -168,6 +291,7 @@ export default function App() {
   });
 
   const [islandHidden, setIslandHidden] = useState(false);
+  const [autoHideAwake, setAutoHideAwake] = useState(false);
   const [reaction, setReaction] = useState<CharacterReaction>('idle');
   const [activeCard, setActiveCard] = useState<LiveEventCard | null>(null);
   const [cardHovered, setCardHovered] = useState(false);
@@ -197,6 +321,7 @@ export default function App() {
 
   const hoverOpenTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const autoHideSleepTimerRef = useRef<number | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
@@ -209,16 +334,24 @@ export default function App() {
   const isLightThemeRef = useRef(false);
   const bodyHitRef = useRef<HTMLDivElement | null>(null);
   const pullTargetRef = useRef({ active: false, strength: 0, localX: 120 });
+  const wakeSurfaceRef = useRef<() => void>(() => {});
   const dismissedReminderIdsRef = useRef<Set<string>>(new Set());
   const cachedRectRef = useRef<IslandRect | null>(null);
   const isAnimatingRef = useRef(false);
   const pendingMetricsRef = useRef<SystemMetrics | null>(null);
   const pendingMediaRef = useRef<MediaTrackState | null>(null);
   const pendingSessionsRef = useRef<MediaTrackState[] | null>(null);
+  const lastControlsFetchRef = useRef<number>(0);
+  const lastAudioFetchRef = useRef<number>(0);
+  const coverCacheRef = useRef<Map<string, string>>(new Map());
   const processCursorMoveRef = useRef<(x: number, y: number) => void>(() => {});
   const scheduleAutoCloseRef = useRef<() => void>(() => {});
+  const scheduleAutoHideSleepRef = useRef<() => void>(() => {});
   const clearTimersRef = useRef<() => void>(() => {});
+  const readyNotifiedRef = useRef(false);
 
+  const settingsRef = useRef<IslandSettings | null>(null);
+  settingsRef.current = settings;
   const controlsRef = useRef<SystemControlsState | null>(null);
   controlsRef.current = controls;
   const audioRef = useRef<AudioState | null>(null);
@@ -228,6 +361,7 @@ export default function App() {
     expanded: false,
     pinned: false,
     islandHidden: false,
+    autoHide: false,
     throughMode: false,
     hoverOpenDelayMs: 105,
     scalePct: 100,
@@ -238,6 +372,7 @@ export default function App() {
     expanded,
     pinned,
     islandHidden,
+    autoHide: Boolean(settings?.autoHide),
     throughMode: Boolean(settings?.throughMode),
     hoverOpenDelayMs: settings?.hoverOpenDelayMs ?? 105,
     scalePct: settings?.scalePct ?? 100,
@@ -283,26 +418,56 @@ export default function App() {
       .bootstrap()
       .then((data) => {
         if (!mounted) return;
-        setSettings(data.settings);
-        setControls(data.controls);
-        setAudio(data.audio);
-        setClipboard(data.clipboard);
-        setShelf(data.shelf);
-        setNotes(data.notes);
-        setReminders(data.reminders);
-        setShortcuts(data.shortcuts);
-        setCities(data.cities);
-        setChatThreads(data.chatThreads);
-        const firstCity =
-          data.cities[0] || { id: 'city-moscow', name: 'Москва', country: 'RU', lat: 55.7558, lon: 37.6173 };
+        setSettings(data.settings || FALLBACK_SETTINGS);
+        setControls(data.controls || FALLBACK_CONTROLS);
+        setAudio(data.audio || FALLBACK_AUDIO);
+        const now = Date.now();
+        lastControlsFetchRef.current = now;
+        lastAudioFetchRef.current = now;
+        if (data.osLocale) setOsLocale(data.osLocale);
+        setClipboard(data.clipboard || []);
+        setShelf(data.shelf || []);
+        setNotes(data.notes || []);
+        setReminders(data.reminders || []);
+        setShortcuts(data.shortcuts || []);
+        setCities(data.cities || []);
+        setChatThreads(data.chatThreads || []);
+        const firstCity = data.cities?.[0] || FALLBACK_CITY;
         setActiveCity(firstCity);
         setLoaded(true);
       })
-      .catch(() => setLoaded(true));
+      .catch(() => {
+        if (!mounted) return;
+        setSettings((p) => p ?? FALLBACK_SETTINGS);
+        setControls((p) => p ?? FALLBACK_CONTROLS);
+        setAudio((p) => p ?? FALLBACK_AUDIO);
+        setActiveCity((p) => p ?? FALLBACK_CITY);
+        setLoaded(true);
+        showToast('Не удалось прочитать настройки — показаны значения по умолчанию');
+      });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [showToast]);
+
+  // Signal native Windows overlay to show only after the first transparent frame is painted
+  useEffect(() => {
+    if (!isTauri || isSettingsWindow || !loaded || readyNotifiedRef.current) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (!readyNotifiedRef.current) {
+          readyNotifiedRef.current = true;
+          bridge.notifyIslandReady().catch(() => {});
+        }
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [isSettingsWindow, isTauri, loaded]);
 
   const applyMetricsSafely = useCallback((next: SystemMetrics) => {
     if (isAnimatingRef.current) {
@@ -312,25 +477,50 @@ export default function App() {
     setMetrics((prev) => (shallowEqualMetrics(prev, next) ? prev : next));
   }, []);
 
-  const applyMediaSafely = useCallback((activeTrack: MediaTrackState, sessions?: MediaTrackState[]) => {
-    if (isAnimatingRef.current) {
-      pendingMediaRef.current = activeTrack;
-      if (sessions) pendingSessionsRef.current = sessions;
-      return;
+  const normalizeMediaCover = useCallback((track: MediaTrackState): MediaTrackState => {
+    if (!track.title) return track;
+    const key = `${track.id || ''}|${track.title}|${track.artist || ''}`;
+    const cache = coverCacheRef.current;
+    if (track.coverUrl) {
+      const existing = cache.get(key);
+      if (existing === track.coverUrl) {
+        return { ...track, coverUrl: existing };
+      }
+      if (cache.size >= 50) {
+        const firstKey = cache.keys().next().value;
+        if (firstKey !== undefined) cache.delete(firstKey);
+      }
+      cache.set(key, track.coverUrl);
+      return track;
     }
-    if (sessions) {
-      setMediaSessions((prev) => {
-        if (
-          prev.length === sessions.length &&
-          prev.every((p, idx) => shallowEqualMedia(p, sessions[idx]))
-        ) {
-          return prev;
-        }
-        return sessions;
-      });
-    }
-    setMedia((prev) => (shallowEqualMedia(prev, activeTrack) ? prev : activeTrack));
+    const cached = cache.get(key);
+    return cached ? { ...track, coverUrl: cached } : track;
   }, []);
+
+  const applyMediaSafely = useCallback(
+    (activeTrack: MediaTrackState, sessions?: MediaTrackState[]) => {
+      const normalizedTrack = normalizeMediaCover(activeTrack);
+      const normalizedSessions = sessions ? sessions.map(normalizeMediaCover) : undefined;
+      if (isAnimatingRef.current) {
+        pendingMediaRef.current = normalizedTrack;
+        if (normalizedSessions) pendingSessionsRef.current = normalizedSessions;
+        return;
+      }
+      if (normalizedSessions) {
+        setMediaSessions((prev) => {
+          if (
+            prev.length === normalizedSessions.length &&
+            prev.every((p, idx) => shallowEqualMedia(p, normalizedSessions[idx]))
+          ) {
+            return prev;
+          }
+          return normalizedSessions;
+        });
+      }
+      setMedia((prev) => (shallowEqualMedia(prev, normalizedTrack) ? prev : normalizedTrack));
+    },
+    [normalizeMediaCover]
+  );
 
   const handleAnimatingChange = useCallback((animating: boolean) => {
     isAnimatingRef.current = animating;
@@ -346,7 +536,12 @@ export default function App() {
         pendingMediaRef.current = null;
         pendingSessionsRef.current = null;
         if (sessions) {
-          setMediaSessions(sessions);
+          setMediaSessions((prev) => {
+            if (prev.length === sessions.length && prev.every((p, idx) => shallowEqualMedia(p, sessions[idx]))) {
+              return prev;
+            }
+            return sessions;
+          });
         }
         setMedia((prev) => (shallowEqualMedia(prev, track) ? prev : track));
       }
@@ -365,13 +560,22 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [activeCard, cardHovered]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = (ev: MediaQueryListEvent) => setPrefersLight(ev.matches);
+    setPrefersLight(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   // Sync HTML .dark class with theme setting
   const isLightTheme = useMemo(() => {
-    if (!settings) return false;
+    if (!settings) return prefersLight;
     if (settings.theme === 'light') return true;
     if (settings.theme === 'dark') return false;
-    return controls ? !controls.windowsDarkTheme : false;
-  }, [settings, controls]);
+    return controls ? !controls.windowsDarkTheme : prefersLight;
+  }, [settings, controls, prefersLight]);
   isLightThemeRef.current = isLightTheme;
 
   useEffect(() => {
@@ -411,7 +615,7 @@ export default function App() {
     }
   }, [activeCity?.id, isSettingsWindow]);
 
-  // Poll real Windows SMTC media session + Sutemi Music fallback every 850ms in Tauri
+  // Poll real Windows SMTC media session + Sutemi Music fallback every 500ms in Tauri
   const refreshSmtcNow = useCallback(() => {
     if (!isTauri || isSettingsWindow || stateRefs.current.islandHidden) return;
     Promise.all([bridge.getSmtcMedia(), bridge.getSmtcSessions()])
@@ -447,7 +651,7 @@ export default function App() {
   useEffect(() => {
     if (!isTauri || isSettingsWindow) return;
     refreshSmtcNow();
-    const id = window.setInterval(refreshSmtcNow, 850);
+    const id = window.setInterval(refreshSmtcNow, 3800);
     return () => {
       window.clearInterval(id);
     };
@@ -477,18 +681,34 @@ export default function App() {
     applyMetricsSafely,
   ]);
 
-  // Refresh live Windows/OS controls and Core Audio mixer state when opening Controls or Home tab
+  // Mark visited tabs for lazy keep-alive mounting
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+  }, [activeTab]);
+
+  // Refresh live Windows/OS controls and Core Audio mixer state when opening Controls or Home tab (4s TTL cache)
   useEffect(() => {
     if (!loaded || isSettingsWindow || !expanded) return;
+    const now = Date.now();
     if (activeTab === 'controls') {
+      if (now - lastControlsFetchRef.current < 4000) return;
+      lastControlsFetchRef.current = now;
       bridge
         .getSystemControls(false)
-        .then((fresh) => setControls(fresh))
+        .then((fresh) => {
+          lastControlsFetchRef.current = Date.now();
+          setControls(fresh);
+        })
         .catch(() => {});
     } else if (activeTab === 'home') {
+      if (now - lastAudioFetchRef.current < 4000) return;
+      lastAudioFetchRef.current = now;
       bridge
         .getAudioState()
-        .then((fresh) => setAudio(fresh))
+        .then((fresh) => {
+          lastAudioFetchRef.current = Date.now();
+          setAudio(fresh);
+        })
         .catch(() => {});
     }
   }, [activeTab, expanded, isSettingsWindow, loaded]);
@@ -510,11 +730,29 @@ export default function App() {
         closeTimerRef.current = null;
       }
     };
+    const clearAutoHideSleep = () => {
+      if (autoHideSleepTimerRef.current !== null) {
+        window.clearTimeout(autoHideSleepTimerRef.current);
+        autoHideSleepTimerRef.current = null;
+      }
+    };
     const clearAllTimers = () => {
       clearHoverOpen();
       clearCloseTimer();
+      clearAutoHideSleep();
     };
     clearTimersRef.current = clearAllTimers;
+
+    const scheduleAutoHideSleep = () => {
+      if (!stateRefs.current.autoHide || autoHideSleepTimerRef.current !== null) return;
+      autoHideSleepTimerRef.current = window.setTimeout(() => {
+        autoHideSleepTimerRef.current = null;
+        if (!stateRefs.current.expanded) {
+          setAutoHideAwake(false);
+        }
+      }, 650);
+    };
+    scheduleAutoHideSleepRef.current = scheduleAutoHideSleep;
 
     const blurIslandFocus = () => {
       const active = document.activeElement as HTMLElement | null;
@@ -558,9 +796,13 @@ export default function App() {
 
     const processCursorMove = (clientX: number, clientY: number) => {
       const st = stateRefs.current;
+      const wasPullActive = pullTargetRef.current.active;
       if (st.modalOpen || st.islandHidden) {
         pullTargetRef.current.active = false;
         pullTargetRef.current.strength = 0;
+        if (wasPullActive) {
+          wakeSurfaceRef.current();
+        }
         clearAllTimers();
         return;
       }
@@ -582,6 +824,23 @@ export default function App() {
       pullTargetRef.current.active = pullActive;
       pullTargetRef.current.strength = pullStrength;
       pullTargetRef.current.localX = pullLocalX;
+      if (pullActive || wasPullActive) {
+        wakeSurfaceRef.current();
+      }
+
+      if (st.autoHide && !st.expanded) {
+        const atTopWakeStrip =
+          clientY >= -2 &&
+          clientY <= 18 &&
+          clientX >= rect.left - 32 &&
+          clientX <= rect.right + 32;
+        if (insideBody || atTopWakeStrip) {
+          clearAutoHideSleep();
+          setAutoHideAwake(true);
+        } else {
+          scheduleAutoHideSleep();
+        }
+      }
 
       if (insideBody) {
         clearCloseTimer();
@@ -618,10 +877,17 @@ export default function App() {
     };
 
     const onDocumentMouseLeave = () => {
+      const wasPullActive = pullTargetRef.current.active;
       pullTargetRef.current.active = false;
       pullTargetRef.current.strength = 0;
+      if (wasPullActive) {
+        wakeSurfaceRef.current();
+      }
       clearHoverOpen();
       const st = stateRefs.current;
+      if (st.autoHide && !st.expanded) {
+        scheduleAutoHideSleep();
+      }
       if (st.expanded && !st.pinned && !st.modalOpen && !st.islandHidden) {
         scheduleAutoClose();
       }
@@ -634,8 +900,12 @@ export default function App() {
       if (bodyEl && e.target instanceof Node && bodyEl.contains(e.target)) return;
 
       clearAllTimers();
+      const wasPullActive = pullTargetRef.current.active;
       pullTargetRef.current.active = false;
       pullTargetRef.current.strength = 0;
+      if (wasPullActive) {
+        wakeSurfaceRef.current();
+      }
       blurIslandFocus();
       if (st.expanded && !st.pinned) {
         setExpanded(false);
@@ -658,6 +928,16 @@ export default function App() {
       window.removeEventListener('resize', onResize);
     };
   }, [isSettingsWindow]);
+
+  useEffect(() => {
+    if (!settings?.autoHide) {
+      if (autoHideSleepTimerRef.current !== null) {
+        window.clearTimeout(autoHideSleepTimerRef.current);
+        autoHideSleepTimerRef.current = null;
+      }
+      setAutoHideAwake(false);
+    }
+  }, [settings?.autoHide]);
 
   // SSE listener for Phone Share live updates in Web preview
   useEffect(() => {
@@ -684,28 +964,24 @@ export default function App() {
     return () => es.close();
   }, [isTauri, isSettingsWindow, showToast]);
 
-  // Timer countdown & completion alarm
+  // Timer completion alarm (isolated from per-second App re-renders)
   useEffect(() => {
     if (!timer.running || isSettingsWindow) return;
-    const id = window.setInterval(() => {
-      setTimer((prev) => {
-        if (!prev.running) return prev;
-        if (prev.remainingSec <= 1) {
-          pushLiveCard({
-            type: 'timer_done',
-            title: prev.label,
-            subtitle: `Время вышло · ${Math.round(prev.totalSec / 60)} мин`,
-            accentColor: '#F5A623',
-            actionLabel: 'Готово',
-            secondaryLabel: 'Ещё раз',
-          });
-          return { ...prev, running: false, remainingSec: 0, endTimeMs: null };
-        }
-        return { ...prev, remainingSec: prev.remainingSec - 1 };
+    const targetEndMs = timer.endTimeMs ?? Date.now() + timer.remainingSec * 1000;
+    const delayMs = Math.max(0, targetEndMs - Date.now());
+    const id = window.setTimeout(() => {
+      pushLiveCard({
+        type: 'timer_done',
+        title: timer.label,
+        subtitle: `Время вышло · ${Math.round(timer.totalSec / 60)} мин`,
+        accentColor: '#F5A623',
+        actionLabel: 'Готово',
+        secondaryLabel: 'Ещё раз',
       });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [timer.running, isSettingsWindow, pushLiveCard]);
+      setTimer((prev) => ({ ...prev, running: false, remainingSec: 0, endTimeMs: null }));
+    }, delayMs);
+    return () => window.clearTimeout(id);
+  }, [timer.running, timer.endTimeMs, timer.label, timer.totalSec, timer.remainingSec, isSettingsWindow, pushLiveCard]);
 
   // Check due reminders every 15s
   useEffect(() => {
@@ -737,17 +1013,34 @@ export default function App() {
   // Handlers
   const updateSettings = useCallback(
     (patch: Partial<IslandSettings>) => {
-      setSettings((prev) => {
-        if (!prev) return prev;
-        const next = applySettingsPatch(prev, patch);
-        bridge.saveSettings(patch).catch(() => {});
-        return next;
-      });
-      if (typeof patch.autoStart === 'boolean') {
-        showToast(patch.autoStart ? 'Автозапуск вместе с Windows включён' : 'Автозапуск вместе с Windows отключён');
-      }
+      const prev = settingsRef.current;
+      if (!prev) return;
+      const next = applySettingsPatch(prev, patch);
+      setSettings(next);
+      bridge
+        .saveSettings(patch)
+        .then((saved) => {
+          if (saved && typeof saved.language === 'string') {
+            setSettings(saved);
+          }
+          if (typeof patch.autoStart === 'boolean') {
+            showToast(
+              patch.autoStart
+                ? 'Автозапуск вместе с Windows включён'
+                : 'Автозапуск вместе с Windows отключён'
+            );
+          } else if (typeof patch.gpuAcceleration === 'boolean') {
+            const loc = resolveLocale(next.language, osLocale);
+            showToast(TRANSLATIONS[loc].settings.gpuRestartNotice);
+          }
+        })
+        .catch((err) => {
+          setSettings(prev);
+          const msg = err instanceof Error ? err.message : String(err);
+          showToast(msg || 'Не удалось сохранить настройку');
+        });
     },
-    [showToast]
+    [osLocale, showToast]
   );
 
   const updateControls = useCallback(
@@ -756,10 +1049,12 @@ export default function App() {
       if (!prev) return;
       const optimistic = applyControlsOptimisticPatch(prev, patch);
       setControls(optimistic);
+      lastControlsFetchRef.current = Date.now();
       bridge
         .updateControls(patch)
         .then((authoritative) => {
           if (authoritative && typeof authoritative.wifiEnabled === 'boolean') {
+            lastControlsFetchRef.current = Date.now();
             setControls(authoritative);
           }
         })
@@ -774,9 +1069,13 @@ export default function App() {
 
   const refreshControls = useCallback(
     (forceBt = false) => {
+      lastControlsFetchRef.current = Date.now();
       bridge
         .getSystemControls(forceBt)
-        .then((fresh) => setControls(fresh))
+        .then((fresh) => {
+          lastControlsFetchRef.current = Date.now();
+          setControls(fresh);
+        })
         .catch((err) => {
           showToast(err instanceof Error ? err.message : 'Не удалось обновить устройства');
         });
@@ -790,6 +1089,7 @@ export default function App() {
       bridge
         .connectWifiNetwork(ssid)
         .then((fresh) => {
+          lastControlsFetchRef.current = Date.now();
           setControls(fresh);
           showToast(`Wi-Fi: ${fresh.wifiSsid || ssid}`);
         })
@@ -844,9 +1144,13 @@ export default function App() {
   }, [showToast]);
 
   const refreshAudio = useCallback(() => {
+    lastAudioFetchRef.current = Date.now();
     bridge
       .getAudioState()
-      .then((fresh) => setAudio(fresh))
+      .then((fresh) => {
+        lastAudioFetchRef.current = Date.now();
+        setAudio(fresh);
+      })
       .catch(() => {});
   }, []);
 
@@ -856,10 +1160,12 @@ export default function App() {
       if (!prev) return;
       const optimistic = { ...prev, ...patch };
       setAudio(optimistic);
+      lastAudioFetchRef.current = Date.now();
       bridge
         .updateAudio(patch)
         .then((authoritative) => {
           if (authoritative && typeof authoritative.masterVolume === 'number') {
+            lastAudioFetchRef.current = Date.now();
             setAudio(authoritative);
           }
         })
@@ -1288,6 +1594,16 @@ export default function App() {
           reg<IslandSettings>('island://settings-updated', (next) => {
             setSettings(next);
           }),
+          reg<SystemControlsState>('island://controls-updated', (nextControls) => {
+            if (nextControls && typeof nextControls.windowsDarkTheme === 'boolean') {
+              setControls(nextControls);
+            }
+          }),
+          reg<AudioState>('island://audio-updated', (nextAudio) => {
+            if (nextAudio && typeof nextAudio.masterVolume === 'number') {
+              setAudio(nextAudio);
+            }
+          }),
           reg<ClipboardItem>('island://clipboard-added', (item) => {
             if (!isSettingsWindow) {
               setClipboard((prev) => mergeUniqueById([item], prev));
@@ -1365,9 +1681,16 @@ export default function App() {
             if (payload.inZone) {
               processCursorMoveRef.current(payload.x, payload.y);
             } else {
+              const wasPullActive = pullTargetRef.current.active;
               pullTargetRef.current.active = false;
               pullTargetRef.current.strength = 0;
+              if (wasPullActive) {
+                wakeSurfaceRef.current();
+              }
               const st = stateRefs.current;
+              if (st.autoHide && !st.expanded) {
+                scheduleAutoHideSleepRef.current();
+              }
               if (st.expanded && !st.pinned && !st.modalOpen && !st.islandHidden) {
                 scheduleAutoCloseRef.current();
               }
@@ -1378,6 +1701,15 @@ export default function App() {
               applyMediaSafely(extMedia);
             }
           }),
+          reg<{ active?: MediaTrackState | null; sessions?: MediaTrackState[] }>(
+            'island://media-updated',
+            (payload) => {
+              if (isSettingsWindow || stateRefs.current.islandHidden || !payload) return;
+              const sessionList = Array.isArray(payload.sessions) ? payload.sessions : [];
+              const nextTrack = payload.active && payload.active.title ? payload.active : DEFAULT_MEDIA;
+              applyMediaSafely(nextTrack, sessionList);
+            }
+          ),
         ]);
       })
       .catch(() => {});
@@ -1553,7 +1885,7 @@ export default function App() {
     bridge
       .syncIslandWindowState({
         expanded,
-        modalOpen: settingsOpen || commandOpen || Boolean(overlayMode),
+        modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData),
         throughMode: settings.throughMode,
         hasLiveCard: Boolean(activeCard),
         collapsedWidth,
@@ -1572,6 +1904,7 @@ export default function App() {
     overlayMode,
     settings,
     settingsOpen,
+    taskMgrData,
   ]);
 
   // Allow keyboard input when CommandBar or editable inputs inside expanded Island are active
@@ -1593,6 +1926,30 @@ export default function App() {
   }, [commandOpen, expanded, isSettingsWindow, isTauri, overlayMode]);
 
   if (!loaded || !settings || !controls || !audio || !activeCity) {
+    if (isSettingsWindow) {
+      const loadingLoc = resolveLocale('system', osLocale);
+      return (
+        <div className="w-screen h-screen bg-transparent p-2 flex items-center justify-center">
+          <div
+            data-tauri-drag-region=""
+            className={`w-full h-full rounded-[22px] border shadow-2xl flex flex-col items-center justify-center gap-3 ${
+              isLightTheme
+                ? 'bg-[#F5F7FC] border-slate-900/12 text-[#0D111A]'
+                : 'bg-[#0E1016] border-[rgba(200,220,255,0.12)] text-[#F2F5FB]'
+            }`}
+          >
+            <div
+              className={`w-12 h-6 rounded-full border ${
+                isLightTheme ? 'bg-[#0D111A] border-slate-900/20' : 'bg-[#08090C] border-white/20'
+              } animate-pulse`}
+            />
+            <span className={`text-[13px] ${isLightTheme ? 'text-slate-600' : 'text-[#858EA3]'}`}>
+              {TRANSLATIONS[loadingLoc].settings.loadingSettings}
+            </span>
+          </div>
+        </div>
+      );
+    }
     if (isTauri) {
       return null;
     }
@@ -1603,7 +1960,7 @@ export default function App() {
     );
   }
 
-  const locale = resolveLocale(settings.language);
+  const locale = resolveLocale(settings.language, osLocale);
   const t = TRANSLATIONS[locale];
 
   // Standalone lazy Settings Window (?window=settings) renders ONLY the Settings view
@@ -1616,6 +1973,7 @@ export default function App() {
           settings={settings}
           audio={audio}
           cities={cities}
+          isLightTheme={isLightTheme}
           t={t}
           onUpdateSettings={updateSettings}
           onUpdateAudio={updateAudio}
@@ -1627,14 +1985,18 @@ export default function App() {
             bridge.closeLazySettingsWindow().catch(() => {});
           }}
           onExitApp={() => {
-            bridge.closeLazySettingsWindow().catch(() => {});
+            bridge.quitApp().catch(() => {});
           }}
           onNotify={showToast}
         />
         {toastMsg && (
           <div
             role="status"
-            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-full bg-[#12151C]/95 border border-[rgba(200,220,255,0.12)] text-[#F2F5FB] text-[12.5px] shadow-xl"
+            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-full border text-[12.5px] shadow-xl ${
+              isLightTheme
+                ? 'bg-white/95 border-slate-900/12 text-[#0D111A]'
+                : 'bg-[#12151C]/95 border-[rgba(200,220,255,0.12)] text-[#F2F5FB]'
+            }`}
           >
             {toastMsg}
           </div>
@@ -1642,6 +2004,18 @@ export default function App() {
       </>
     );
   }
+
+  const peekingHide = Boolean(
+    settings.autoHide &&
+      !autoHideAwake &&
+      !expanded &&
+      !activeCard &&
+      !voiceRecording &&
+      !screenRecording &&
+      !commandOpen &&
+      !settingsOpen &&
+      !overlayMode
+  );
 
   return (
     <div
@@ -1683,6 +2057,8 @@ export default function App() {
       <IslandSurface
         expanded={expanded}
         hidden={islandHidden}
+        peekingHide={peekingHide}
+        notchMode={settings.notchMode}
         collapsedWidth={collapsedWidth}
         collapsedHeight={collapsedHeight}
         expandedWidth={panelWidth}
@@ -1696,6 +2072,7 @@ export default function App() {
         holidayGarland={settings.holidayMode !== 'off' && settings.holidayGarland}
         reaction={media.isPlaying ? 'music' : reaction}
         pullTargetRef={pullTargetRef}
+        wakeSurfaceRef={wakeSurfaceRef}
         bodyHitRef={bodyHitRef}
         onAnimatingChange={handleAnimatingChange}
         collapsedContent={
@@ -1753,184 +2130,208 @@ export default function App() {
             />
 
             <div className="h-[392px] overflow-hidden">
-              {activeTab === 'home' && (
-                <HomeTab
-                  settings={settings}
-                  media={media}
-                  mediaSessions={mediaSessions}
-                  audio={audio}
-                  shortcuts={shortcuts}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onMediaUpdate={setMedia}
-                  onSwitchMediaSession={switchMediaSession}
-                  onRefreshMedia={refreshSmtcNow}
-                  onRefreshAudio={refreshAudio}
-                  onAudioChange={updateAudio}
-                  onSessionVolumeChange={handleSessionVolumeChange}
-                  onOpenOverlay={openOverlayClean}
-                  onFullscreenShot={handleFullscreenShot}
-                  onCleanClipboard={handleCleanClipboard}
-                  onToggleScreenRecord={toggleScreenRecord}
-                  screenRecording={screenRecording}
-                  onOpenCommandBar={() => setCommandOpen(true)}
-                  onAddShortcut={async (sc) => {
-                    const created = await bridge.addShortcut(sc);
-                    setShortcuts((prev) => [...prev, created]);
-                  }}
-                  onDeleteShortcut={async (id) => {
-                    await bridge.deleteShortcut(id);
-                    setShortcuts((prev) => prev.filter((x) => x.id !== id));
-                  }}
-                />
+              {visitedTabs.home && (
+                <div className={activeTab === 'home' ? 'h-full' : 'hidden'}>
+                  <HomeTab
+                    settings={settings}
+                    media={media}
+                    mediaSessions={mediaSessions}
+                    audio={audio}
+                    shortcuts={shortcuts}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onMediaUpdate={setMedia}
+                    onSwitchMediaSession={switchMediaSession}
+                    onRefreshMedia={refreshSmtcNow}
+                    onRefreshAudio={refreshAudio}
+                    onAudioChange={updateAudio}
+                    onSessionVolumeChange={handleSessionVolumeChange}
+                    onOpenOverlay={openOverlayClean}
+                    onFullscreenShot={handleFullscreenShot}
+                    onCleanClipboard={handleCleanClipboard}
+                    onToggleScreenRecord={toggleScreenRecord}
+                    screenRecording={screenRecording}
+                    onOpenCommandBar={() => setCommandOpen(true)}
+                    onAddShortcut={async (sc) => {
+                      try {
+                        const created = await bridge.addShortcut(sc);
+                        setShortcuts((prev) => [...prev, created]);
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Не удалось добавить программу');
+                      }
+                    }}
+                    onDeleteShortcut={async (id) => {
+                      try {
+                        await bridge.deleteShortcut(id);
+                        setShortcuts((prev) => prev.filter((x) => x.id !== id));
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Не удалось удалить ярлык');
+                      }
+                    }}
+                  />
+                </div>
               )}
 
-              {activeTab === 'clipboard' && (
-                <ClipboardTab
-                  items={clipboard}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onPasteItem={async (item, copyOnly) => {
-                    await bridge.pasteIntoActiveWindow(item.content);
-                    showToast(copyOnly ? 'Скопировано в буфер' : t.clipboard.pastedToast);
-                  }}
-                  onTogglePin={async (id, pin) => {
-                    await bridge.togglePinClipboard(id, pin);
-                    setClipboard((prev) => prev.map((x) => (x.id === id ? { ...x, pinned: pin } : x)));
-                  }}
-                  onDeleteItem={async (id) => {
-                    await bridge.deleteClipboard(id);
-                    setClipboard((prev) => prev.filter((x) => x.id !== id));
-                  }}
-                  onClearUnpinned={async () => {
-                    await bridge.deleteClipboard('unpinned');
-                    setClipboard((prev) => prev.filter((x) => x.pinned));
-                  }}
-                />
+              {visitedTabs.clipboard && (
+                <div className={activeTab === 'clipboard' ? 'h-full' : 'hidden'}>
+                  <ClipboardTab
+                    items={clipboard}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onPasteItem={async (item, copyOnly) => {
+                      await bridge.pasteIntoActiveWindow(item.content);
+                      showToast(copyOnly ? 'Скопировано в буфер' : t.clipboard.pastedToast);
+                    }}
+                    onTogglePin={async (id, pin) => {
+                      await bridge.togglePinClipboard(id, pin);
+                      setClipboard((prev) => prev.map((x) => (x.id === id ? { ...x, pinned: pin } : x)));
+                    }}
+                    onDeleteItem={async (id) => {
+                      await bridge.deleteClipboard(id);
+                      setClipboard((prev) => prev.filter((x) => x.id !== id));
+                    }}
+                    onClearUnpinned={async () => {
+                      await bridge.deleteClipboard('unpinned');
+                      setClipboard((prev) => prev.filter((x) => x.pinned));
+                    }}
+                  />
+                </div>
               )}
 
-              {activeTab === 'shelf' && (
-                <ShelfTab
-                  items={shelf}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onUploadFiles={async (files) => {
-                    const added = await bridge.uploadShelfFiles(files, 'pc');
-                    setShelf((prev) => mergeUniqueById(added, prev));
-                  }}
-                  onDeleteItem={async (id) => {
-                    await bridge.deleteShelfItem(id);
-                    setShelf((prev) => prev.filter((x) => x.id !== id));
-                  }}
-                  onClearAll={async () => {
-                    await bridge.deleteShelfItem('all');
-                    setShelf([]);
-                  }}
-                />
+              {visitedTabs.shelf && (
+                <div className={activeTab === 'shelf' ? 'h-full' : 'hidden'}>
+                  <ShelfTab
+                    items={shelf}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onUploadFiles={async (files) => {
+                      const added = await bridge.uploadShelfFiles(files, 'pc');
+                      setShelf((prev) => mergeUniqueById(added, prev));
+                    }}
+                    onDeleteItem={async (id) => {
+                      await bridge.deleteShelfItem(id);
+                      setShelf((prev) => prev.filter((x) => x.id !== id));
+                    }}
+                    onClearAll={async () => {
+                      await bridge.deleteShelfItem('all');
+                      setShelf([]);
+                    }}
+                  />
+                </div>
               )}
 
-              {activeTab === 'text' && (
-                <TextTab
-                  value={textDraft}
-                  onChange={setTextDraft}
-                  clipboardLatest={clipboard[0]?.content}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onNotify={showToast}
-                />
+              {visitedTabs.text && (
+                <div className={activeTab === 'text' ? 'h-full' : 'hidden'}>
+                  <TextTab
+                    value={textDraft}
+                    onChange={setTextDraft}
+                    clipboardLatest={clipboard[0]?.content}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
 
-              {activeTab === 'chat' && (
-                <ChatTab
-                  settings={settings}
-                  threads={chatThreads}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  pendingPrompt={pendingChatPrompt}
-                  onConsumePendingPrompt={() => setPendingChatPrompt(null)}
-                  onUpdateThreads={setChatThreads}
-                  onUpdateSettings={updateSettings}
-                  onToggleVoice={toggleVoiceDictation}
-                  onOpenAiSettings={() => openSettings('ai')}
-                  onNotify={showToast}
-                />
+              {visitedTabs.chat && (
+                <div className={activeTab === 'chat' ? 'h-full' : 'hidden'}>
+                  <ChatTab
+                    settings={settings}
+                    threads={chatThreads}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    pendingPrompt={pendingChatPrompt}
+                    onConsumePendingPrompt={() => setPendingChatPrompt(null)}
+                    onUpdateThreads={setChatThreads}
+                    onUpdateSettings={updateSettings}
+                    onToggleVoice={toggleVoiceDictation}
+                    onOpenAiSettings={() => openSettings('ai')}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
 
-              {activeTab === 'note' && (
-                <NoteTab
-                  folders={notes}
-                  timer={timer}
-                  reminders={reminders}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onSaveFolder={async (folder) => {
-                    const saved = await bridge.saveNoteFolder(folder);
-                    setNotes((prev) => {
-                      const exists = prev.some((x) => x.id === saved.id);
-                      return exists ? prev.map((x) => (x.id === saved.id ? saved : x)) : [...prev, saved];
-                    });
-                  }}
-                  onDeleteFolder={async (id) => {
-                    await bridge.deleteNoteFolder(id);
-                    setNotes((prev) => prev.filter((x) => x.id !== id));
-                  }}
-                  onUpdateTimer={setTimer}
-                  onAddReminder={async (text, dueAt, repeatRule) => {
-                    const created = await bridge.createReminder(text, dueAt, repeatRule);
-                    setReminders((prev) => [...prev, created]);
-                  }}
-                  onToggleReminder={async (id, completed) => {
-                    await bridge.updateReminder(id, { completed });
-                    setReminders((prev) => prev.map((x) => (x.id === id ? { ...x, completed } : x)));
-                  }}
-                  onDeleteReminder={async (id) => {
-                    await bridge.deleteReminder(id);
-                    setReminders((prev) => prev.filter((x) => x.id !== id));
-                  }}
-                  onNotify={showToast}
-                />
+              {visitedTabs.note && (
+                <div className={activeTab === 'note' ? 'h-full' : 'hidden'}>
+                  <NoteTab
+                    folders={notes}
+                    timer={timer}
+                    reminders={reminders}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onSaveFolder={async (folder) => {
+                      const saved = await bridge.saveNoteFolder(folder);
+                      setNotes((prev) => {
+                        const exists = prev.some((x) => x.id === saved.id);
+                        return exists ? prev.map((x) => (x.id === saved.id ? saved : x)) : [...prev, saved];
+                      });
+                    }}
+                    onDeleteFolder={async (id) => {
+                      await bridge.deleteNoteFolder(id);
+                      setNotes((prev) => prev.filter((x) => x.id !== id));
+                    }}
+                    onUpdateTimer={setTimer}
+                    onAddReminder={async (text, dueAt, repeatRule) => {
+                      const created = await bridge.createReminder(text, dueAt, repeatRule);
+                      setReminders((prev) => [...prev, created]);
+                    }}
+                    onToggleReminder={async (id, completed) => {
+                      await bridge.updateReminder(id, { completed });
+                      setReminders((prev) => prev.map((x) => (x.id === id ? { ...x, completed } : x)));
+                    }}
+                    onDeleteReminder={async (id) => {
+                      await bridge.deleteReminder(id);
+                      setReminders((prev) => prev.filter((x) => x.id !== id));
+                    }}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
 
-              {activeTab === 'weather' && (
-                <WeatherTab
-                  cities={cities}
-                  activeCity={activeCity}
-                  forecast={forecast}
-                  loading={weatherLoading}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onSelectCity={setActiveCity}
-                  onAddCity={async (c) => {
-                    const saved = await bridge.addWeatherCity(c);
-                    setCities((prev) => [...prev.filter((x) => x.id !== saved.id), saved]);
-                    setActiveCity(saved);
-                  }}
-                  onRefresh={() => refreshWeather(activeCity)}
-                />
+              {visitedTabs.weather && (
+                <div className={activeTab === 'weather' ? 'h-full' : 'hidden'}>
+                  <WeatherTab
+                    cities={cities}
+                    activeCity={activeCity}
+                    forecast={forecast}
+                    loading={weatherLoading}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onSelectCity={setActiveCity}
+                    onAddCity={async (c) => {
+                      const saved = await bridge.addWeatherCity(c);
+                      setCities((prev) => [...prev.filter((x) => x.id !== saved.id), saved]);
+                      setActiveCity(saved);
+                    }}
+                    onRefresh={() => refreshWeather(activeCity)}
+                  />
+                </div>
               )}
 
-              {activeTab === 'controls' && (
-                <ControlsTab
-                  controls={controls}
-                  metrics={metrics}
-                  autoStart={settings.autoStart}
-                  isLightTheme={isLightTheme}
-                  t={t}
-                  onUpdateControls={updateControls}
-                  onRefreshControls={refreshControls}
-                  onConnectWifi={handleConnectWifi}
-                  onConnectBluetoothDevice={handleConnectBluetoothDevice}
-                  onOpenBluetoothSettings={handleOpenBluetoothSettings}
-                  onOpenTaskManager={handleOpenTaskManager}
-                  onToggleDarkTheme={() => {
-                    const nextDark = !controls.windowsDarkTheme;
-                    updateControls({ windowsDarkTheme: nextDark });
-                    updateSettings({ theme: nextDark ? 'dark' : 'light' });
-                  }}
-                  onToggleAutoStart={(enabled) => updateSettings({ autoStart: enabled })}
-                  onOpenAutostartTab={() => openSettings('autostart')}
-                  onNotify={showToast}
-                />
+              {visitedTabs.controls && (
+                <div className={activeTab === 'controls' ? 'h-full' : 'hidden'}>
+                  <ControlsTab
+                    controls={controls}
+                    metrics={metrics}
+                    autoStart={settings.autoStart}
+                    isLightTheme={isLightTheme}
+                    t={t}
+                    onUpdateControls={updateControls}
+                    onRefreshControls={refreshControls}
+                    onConnectWifi={handleConnectWifi}
+                    onConnectBluetoothDevice={handleConnectBluetoothDevice}
+                    onOpenBluetoothSettings={handleOpenBluetoothSettings}
+                    onOpenTaskManager={handleOpenTaskManager}
+                    onToggleDarkTheme={() => {
+                      const nextDark = !controls.windowsDarkTheme;
+                      updateControls({ windowsDarkTheme: nextDark });
+                      updateSettings({ theme: nextDark ? 'dark' : 'light' });
+                    }}
+                    onToggleAutoStart={(enabled) => updateSettings({ autoStart: enabled })}
+                    onOpenAutostartTab={() => openSettings('autostart')}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
             </div>
           </div>
@@ -1953,6 +2354,7 @@ export default function App() {
         settings={settings}
         controls={controls}
         shortcuts={shortcuts}
+        isLightTheme={isLightTheme}
         t={t}
         onClose={() => setCommandOpen(false)}
         onOpenOverlay={openOverlayClean}
@@ -2108,6 +2510,7 @@ export default function App() {
       {!isTauri && settingsOpen && (
         <SettingsModal
           initialSection={settingsSection}
+          isLightTheme={isLightTheme}
           settings={settings}
           audio={audio}
           cities={cities}

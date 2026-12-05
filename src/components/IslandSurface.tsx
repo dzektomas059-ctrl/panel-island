@@ -4,6 +4,8 @@ import type { CharacterReaction } from '../types/island';
 export interface IslandSurfaceProps {
   expanded: boolean;
   hidden?: boolean;
+  peekingHide?: boolean;
+  notchMode?: boolean;
   collapsedWidth: number;
   collapsedHeight: number;
   expandedWidth: number;
@@ -17,6 +19,7 @@ export interface IslandSurfaceProps {
   holidayGarland: boolean;
   reaction: CharacterReaction;
   pullTargetRef: React.MutableRefObject<{ active: boolean; strength: number; localX: number }>;
+  wakeSurfaceRef?: React.MutableRefObject<() => void>;
   bodyHitRef: React.RefObject<HTMLDivElement | null>;
   onAnimatingChange?: (animating: boolean) => void;
   collapsedContent: React.ReactNode;
@@ -68,8 +71,9 @@ function computeBottomPoints(params: {
   liquidEdgeEnabled: boolean;
   phase: number;
   sleepSag: number;
+  outBuffer: Float64Array;
 }) {
-  const { centerX, w, h, r, ear, pullStrength, pullX, isPlaying, liquidEdgeEnabled, phase, sleepSag } = params;
+  const { centerX, w, h, r, ear, pullStrength, pullX, isPlaying, liquidEdgeEnabled, phase, sleepSag, outBuffer } = params;
   const clampedR = Math.min(r, w * 0.42, h * 0.48);
   const xLeftWall = centerX - w / 2;
   const xRightWall = centerX + w / 2;
@@ -82,7 +86,7 @@ function computeBottomPoints(params: {
   const sigma = w < 420 ? 34 : w < 600 ? 44 : 56;
   const pullCanvasX = xOuterLeft + pullX;
 
-  const bottomPoints = new Float64Array((WAVE_STEPS + 1) * 2);
+  const bottomPoints = outBuffer;
   for (let i = 0; i <= WAVE_STEPS; i++) {
     const t = i / WAVE_STEPS;
     const x = xBotStart + t * span;
@@ -202,6 +206,8 @@ function traceBottomRimPath(
 const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
   expanded,
   hidden = false,
+  peekingHide = false,
+  notchMode = false,
   collapsedWidth,
   collapsedHeight,
   expandedWidth,
@@ -215,6 +221,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
   holidayGarland,
   reaction,
   pullTargetRef,
+  wakeSurfaceRef,
   bodyHitRef,
   onAnimatingChange,
   collapsedContent,
@@ -236,6 +243,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
     ear: { value: expanded ? EXPANDED_EAR : COLLAPSED_EAR, velocity: 0 } as SpringVal,
     morph: { value: expanded ? 1 : 0, velocity: 0 } as SpringVal,
     vis: { value: hidden ? 0 : 1, velocity: 0 } as SpringVal,
+    peek: { value: !hidden && !expanded && peekingHide ? 1 : 0, velocity: 0 } as SpringVal,
     pullStrength: { value: 0, velocity: 0 } as SpringVal,
     pullX: { value: targetW / 2 + (expanded ? EXPANDED_EAR : COLLAPSED_EAR), velocity: 0 } as SpringVal,
     phase: 0,
@@ -245,6 +253,8 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
   const targetRef = useRef({
     expanded,
     hidden,
+    peekingHide,
+    notchMode,
     collapsedWidth,
     collapsedHeight,
     expandedWidth,
@@ -265,6 +275,8 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
   targetRef.current = {
     expanded,
     hidden,
+    peekingHide,
+    notchMode,
     collapsedWidth,
     collapsedHeight,
     expandedWidth,
@@ -292,6 +304,8 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
   const clipRef = useRef<HTMLDivElement | null>(null);
   const collapsedLayerRef = useRef<HTMLDivElement | null>(null);
   const expandedLayerRef = useRef<HTMLDivElement | null>(null);
+  const bottomPointsBufRef = useRef<Float64Array>(new Float64Array((WAVE_STEPS + 1) * 2));
+  const prevGpuLayersRef = useRef<boolean | null>(null);
 
   const wakeLoopRef = useRef<() => void>(() => {});
 
@@ -311,6 +325,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
       const tEar = cfg.expanded ? EXPANDED_EAR : COLLAPSED_EAR;
       const tMorph = cfg.expanded ? 1 : 0;
       const tVis = cfg.hidden ? 0 : 1;
+      const tPeek = !cfg.hidden && !cfg.expanded && cfg.peekingHide ? 1 : 0;
 
       const movingW = stepSpring(st.w, tW, 400, 34, dt);
       const movingH = stepSpring(st.h, tH, 400, 34, dt);
@@ -318,16 +333,28 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
       const movingEar = stepSpring(st.ear, tEar, 400, 34, dt);
       const movingMorph = stepSpring(st.morph, tMorph, 410, 35, dt, 0.003, 0.015);
       const movingVis = stepSpring(st.vis, tVis, 520, 38, dt, 0.004, 0.02);
+      const movingPeek = stepSpring(st.peek, tPeek, 430, 34, dt, 0.004, 0.02);
 
       const targetPull = cfg.hidden ? 0 : pullTarget.active ? pullTarget.strength : 0;
       const movingPull = stepSpring(st.pullStrength, targetPull, 280, 24, dt, 0.005, 0.02);
       const targetPullX = pullTarget.active ? pullTarget.localX : st.w.value / 2 + st.ear.value;
       const movingPullX = stepSpring(st.pullX, targetPullX, 340, 26, dt);
 
-      const isAnimating = movingW || movingH || movingR || movingEar || movingMorph || movingVis;
+      const isAnimating = movingW || movingH || movingR || movingEar || movingMorph || movingVis || movingPeek;
       if (isAnimating !== wasAnimatingRef.current) {
         wasAnimatingRef.current = isAnimating;
         onAnimatingChangeRef.current?.(isAnimating);
+      }
+
+      const activeGpuLayers = isAnimating || (!cfg.hidden && cfg.isPlaying);
+      if (prevGpuLayersRef.current !== activeGpuLayers) {
+        prevGpuLayersRef.current = activeGpuLayers;
+        const transformOpHint = activeGpuLayers ? 'transform, opacity' : 'auto';
+        const clipHint = activeGpuLayers ? 'clip-path' : 'auto';
+        if (shellRef.current) shellRef.current.style.willChange = transformOpHint;
+        if (clipRef.current) clipRef.current.style.willChange = clipHint;
+        if (collapsedLayerRef.current) collapsedLayerRef.current.style.willChange = transformOpHint;
+        if (expandedLayerRef.current) expandedLayerRef.current.style.willChange = transformOpHint;
       }
 
       if (!cfg.hidden) {
@@ -344,10 +371,12 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
       const curEar = Math.max(8, st.ear.value);
       const m = Math.max(0, Math.min(1, st.morph.value));
       const vis = Math.max(0, Math.min(1, st.vis.value));
+      const peek = Math.max(0, Math.min(1, st.peek.value));
 
-      // GPU-composited show/hide slide + scale + opacity
+      // GPU-composited show/hide slide + autoHide tuck + scale + opacity
       if (shellRef.current) {
-        const hideY = -(1 - vis) * 34;
+        const peekOffset = peek * Math.max(24, cfg.collapsedHeight - 6);
+        const hideY = -(1 - vis) * 34 - peekOffset;
         const hideScale = 0.94 + 0.06 * vis;
         const totalScale = (cfg.scalePct / 100) * hideScale;
         shellRef.current.style.transform = `translate3d(0px, ${hideY.toFixed(2)}px, 0px) scale(${totalScale.toFixed(4)})`;
@@ -411,11 +440,16 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
             liquidEdgeEnabled: cfg.liquidEdgeEnabled,
             phase: st.phase,
             sleepSag,
+            outBuffer: bottomPointsBufRef.current,
           });
 
-          // Exact original fill
+          // Exact original fill (solid bezel black in notchMode when collapsed)
           traceBodyPath(ctx, geo, curH, curEar);
-          ctx.fillStyle = cfg.isLightTheme ? 'rgba(246, 247, 251, 0.97)' : 'rgba(8, 9, 12, 0.98)';
+          ctx.fillStyle = cfg.isLightTheme
+            ? 'rgba(246, 247, 251, 0.97)'
+            : cfg.notchMode && !cfg.expanded
+              ? '#050608'
+              : 'rgba(8, 9, 12, 0.98)';
           ctx.fill();
 
           // Exact original music glow along bottom edge
@@ -516,34 +550,32 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
     };
 
     wakeLoopRef.current = wake;
+    if (wakeSurfaceRef) {
+      wakeSurfaceRef.current = wake;
+    }
     applyFrame(0.016);
     wake();
 
-    const pullPollId = window.setInterval(() => {
-      if (
-        !targetRef.current.hidden &&
-        (pullTargetRef.current.active || springRef.current.pullStrength.value > 0.005)
-      ) {
-        wake();
-      }
-    }, 24);
-
     return () => {
       mounted = false;
-      window.clearInterval(pullPollId);
+      if (wakeSurfaceRef) {
+        wakeSurfaceRef.current = () => {};
+      }
       if (rafId) cancelAnimationFrame(rafId);
       if (wasAnimatingRef.current) {
         wasAnimatingRef.current = false;
         onAnimatingChangeRef.current?.(false);
       }
     };
-  }, [pullTargetRef]);
+  }, [pullTargetRef, wakeSurfaceRef]);
 
   useEffect(() => {
     wakeLoopRef.current();
   }, [
     expanded,
     hidden,
+    peekingHide,
+    notchMode,
     collapsedWidth,
     collapsedHeight,
     expandedWidth,
@@ -558,6 +590,8 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
     isLightTheme,
   ]);
 
+  const initPeekY = !hidden && !expanded && peekingHide ? -Math.max(24, collapsedHeight - 6) : 0;
+
   return (
     <div className="fixed top-0 inset-x-0 z-40 flex justify-center pointer-events-none">
       <div
@@ -566,9 +600,9 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
         style={{
           width: `${stageW}px`,
           height: `${stageH}px`,
-          transform: `translate3d(0px, ${hidden ? -34 : 0}px, 0px) scale(${(scalePct / 100) * (hidden ? 0.94 : 1)})`,
+          transform: `translate3d(0px, ${(hidden ? -34 : 0) + initPeekY}px, 0px) scale(${(scalePct / 100) * (hidden ? 0.94 : 1)})`,
           transformOrigin: 'top center',
-          willChange: 'transform, opacity',
+          willChange: !hidden && isPlaying ? 'transform, opacity' : 'auto',
           opacity: hidden ? 0 : 1,
           visibility: hidden ? 'hidden' : 'visible',
         }}
@@ -614,7 +648,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
               height: `${stageH}px`,
               transform: 'translate3d(-50%, 0px, 0px)',
               contain: 'layout style paint',
-              willChange: 'clip-path',
+              willChange: !hidden && isPlaying ? 'clip-path' : 'auto',
               pointerEvents: 'none',
             }}
           >
@@ -628,7 +662,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
                 width: `${collapsedWidth}px`,
                 height: `${collapsedHeight}px`,
                 marginLeft: `${-collapsedWidth / 2}px`,
-                willChange: 'transform, opacity',
+                willChange: !hidden && isPlaying ? 'transform, opacity' : 'auto',
                 opacity: expanded ? 0 : 1,
                 visibility: expanded || hidden ? 'hidden' : 'visible',
                 pointerEvents: !expanded && !hidden ? 'auto' : 'none',
@@ -648,7 +682,7 @@ const IslandSurfaceInner: React.FC<IslandSurfaceProps> = ({
                 width: `${expandedWidth}px`,
                 height: `${expandedHeight}px`,
                 marginLeft: `${-expandedWidth / 2}px`,
-                willChange: 'transform, opacity',
+                willChange: !hidden && isPlaying ? 'transform, opacity' : 'auto',
                 opacity: expanded ? 1 : 0,
                 visibility: expanded && !hidden ? 'visible' : 'hidden',
                 pointerEvents: expanded && !hidden ? 'auto' : 'none',

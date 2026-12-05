@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Plus,
   Check,
@@ -56,6 +56,166 @@ function formatDueLabel(ts: number): string {
   return `${d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} ${hh}:${mm}`;
 }
 
+function getLiveRemainingSec(timer: TimerState): number {
+  if (timer.running && timer.endTimeMs != null) {
+    return Math.max(0, Math.round((timer.endTimeMs - Date.now()) / 1000));
+  }
+  return Math.max(0, timer.remainingSec);
+}
+
+const NoteTimerBlock: React.FC<{
+  timer: TimerState;
+  t: Translations;
+  onUpdateTimer: (next: TimerState) => void;
+}> = React.memo(({ timer, t, onUpdateTimer }) => {
+  const [editingLabel, setEditingLabel] = useState(false);
+  const [displayRemainingSec, setDisplayRemainingSec] = useState(() => getLiveRemainingSec(timer));
+
+  useEffect(() => {
+    setDisplayRemainingSec(getLiveRemainingSec(timer));
+    if (!timer.running || timer.endTimeMs == null) return;
+    const id = window.setInterval(() => {
+      const next = getLiveRemainingSec(timer);
+      setDisplayRemainingSec((prev) => (prev === next ? prev : next));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timer.running, timer.endTimeMs, timer.remainingSec, timer.totalSec]);
+
+  const progress = timer.totalSec > 0 ? displayRemainingSec / timer.totalSec : 0;
+  const radius = 38;
+  const circum = 2 * Math.PI * radius;
+
+  const endTimeDate = timer.endTimeMs
+    ? new Date(timer.endTimeMs)
+    : new Date(Date.now() + displayRemainingSec * 1000);
+  const endTimeLabel = `${String(endTimeDate.getHours()).padStart(2, '0')}:${String(endTimeDate.getMinutes()).padStart(2, '0')}`;
+
+  return (
+    <div>
+      <div className="flex items-center gap-3.5">
+        <div className="relative w-[88px] h-[88px] shrink-0 flex items-center justify-center">
+          <svg width="88" height="88" viewBox="0 0 88 88" className="-rotate-90">
+            <circle cx="44" cy="44" r={radius} fill="none" stroke="rgba(245,166,35,0.16)" strokeWidth="5.5" />
+            <circle
+              cx="44"
+              cy="44"
+              r={radius}
+              fill="none"
+              stroke="#F5A623"
+              strokeWidth="5.5"
+              strokeDasharray={circum}
+              strokeDashoffset={circum * (1 - progress)}
+              strokeLinecap="round"
+              className="transition-all duration-300"
+            />
+          </svg>
+          <span className="absolute text-[18px] font-semibold tabular-nums">
+            {formatTimerClock(displayRemainingSec)}
+          </span>
+        </div>
+
+        <div className="flex-1 space-y-2">
+          <button
+            type="button"
+            onClick={() => {
+              const nextRun = !timer.running;
+              const currentRem = getLiveRemainingSec(timer);
+              onUpdateTimer({
+                ...timer,
+                running: nextRun,
+                remainingSec: currentRem,
+                endTimeMs: nextRun ? Date.now() + currentRem * 1000 : null,
+              });
+            }}
+            className="w-full py-2.5 rounded-full bg-[#1F2430] hover:bg-[#282E3D] text-[#F2F5FB] text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {timer.running ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+            {timer.running ? t.note.pause : t.note.start}
+          </button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const currentRem = getLiveRemainingSec(timer);
+                onUpdateTimer({
+                  ...timer,
+                  totalSec: timer.totalSec + 60,
+                  remainingSec: currentRem + 60,
+                  endTimeMs: timer.running
+                    ? (timer.endTimeMs ?? Date.now() + currentRem * 1000) + 60_000
+                    : null,
+                });
+              }}
+              className="py-1.5 rounded-full bg-[#1A1E28] hover:bg-[#232836] text-[11.5px] font-medium cursor-pointer"
+            >
+              {t.note.addOneMin}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateTimer({
+                  ...timer,
+                  running: false,
+                  remainingSec: timer.totalSec,
+                  endTimeMs: null,
+                })
+              }
+              className="py-1.5 rounded-full bg-[#1A1E28] hover:bg-[#232836] text-[11.5px] font-medium cursor-pointer"
+            >
+              {t.note.reset}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between text-[11.5px] text-[#858EA3] gap-2">
+        {editingLabel ? (
+          <input
+            value={timer.label}
+            autoFocus
+            onBlur={() => setEditingLabel(false)}
+            onKeyDown={(e) => e.key === 'Enter' && setEditingLabel(false)}
+            onChange={(e) => onUpdateTimer({ ...timer, label: e.target.value })}
+            className="bg-[#1F2430] text-[#F2F5FB] px-2 py-0.5 rounded text-[11.5px] w-24"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setEditingLabel(true)}
+            className="font-semibold text-[#F2F5FB] hover:text-[#F5A623] cursor-pointer truncate"
+          >
+            {timer.label}
+          </button>
+        )}
+        <span className="tabular-nums truncate">
+          · {t.note.until} {endTimeLabel} · {t.note.total} {Math.round(timer.totalSec / 60)} {t.note.min}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1 mt-2">
+        {[5, 15, 25, 45].map((mins) => (
+          <button
+            key={mins}
+            type="button"
+            onClick={() =>
+              onUpdateTimer({
+                ...timer,
+                totalSec: mins * 60,
+                remainingSec: mins * 60,
+                running: true,
+                endTimeMs: Date.now() + mins * 60_000,
+              })
+            }
+            className="flex-1 py-1 rounded-full bg-[#181C26] hover:bg-[#232836] text-[11px] text-[#858EA3] hover:text-[#F2F5FB] tabular-nums cursor-pointer"
+          >
+            {mins}м
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+});
+
 export const NoteTab: React.FC<NoteTabProps> = ({
   folders,
   timer,
@@ -77,17 +237,8 @@ export const NoteTab: React.FC<NoteTabProps> = ({
   const [newFolderMode, setNewFolderMode] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [reminderInput, setReminderInput] = useState('');
-  const [editingLabel, setEditingLabel] = useState(false);
 
   const activeFolder = folders.find((f) => f.id === activeFolderId) || folders[0];
-  const progress = timer.totalSec > 0 ? timer.remainingSec / timer.totalSec : 0;
-  const radius = 38;
-  const circum = 2 * Math.PI * radius;
-
-  const endTimeDate = timer.endTimeMs
-    ? new Date(timer.endTimeMs)
-    : new Date(Date.now() + timer.remainingSec * 1000);
-  const endTimeLabel = `${String(endTimeDate.getHours()).padStart(2, '0')}:${String(endTimeDate.getMinutes()).padStart(2, '0')}`;
 
   const cardSurface = isLightTheme
     ? 'bg-[#ECEEF4] border border-black/8'
@@ -550,123 +701,7 @@ export const NoteTab: React.FC<NoteTabProps> = ({
       {/* Right: Timer + Reminders */}
       <div className={`${cardSurface} rounded-[20px] p-4 flex flex-col justify-between min-h-0`}>
         {/* Timer Block */}
-        <div>
-          <div className="flex items-center gap-3.5">
-            <div className="relative w-[88px] h-[88px] shrink-0 flex items-center justify-center">
-              <svg width="88" height="88" viewBox="0 0 88 88" className="-rotate-90">
-                <circle cx="44" cy="44" r={radius} fill="none" stroke="rgba(245,166,35,0.16)" strokeWidth="5.5" />
-                <circle
-                  cx="44"
-                  cy="44"
-                  r={radius}
-                  fill="none"
-                  stroke="#F5A623"
-                  strokeWidth="5.5"
-                  strokeDasharray={circum}
-                  strokeDashoffset={circum * (1 - progress)}
-                  strokeLinecap="round"
-                  className="transition-all duration-300"
-                />
-              </svg>
-              <span className="absolute text-[18px] font-semibold tabular-nums">
-                {formatTimerClock(timer.remainingSec)}
-              </span>
-            </div>
-
-            <div className="flex-1 space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const nextRun = !timer.running;
-                  onUpdateTimer({
-                    ...timer,
-                    running: nextRun,
-                    endTimeMs: nextRun ? Date.now() + timer.remainingSec * 1000 : null,
-                  });
-                }}
-                className="w-full py-2.5 rounded-full bg-[#1F2430] hover:bg-[#282E3D] text-[#F2F5FB] text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {timer.running ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-                {timer.running ? t.note.pause : t.note.start}
-              </button>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateTimer({
-                      ...timer,
-                      totalSec: timer.totalSec + 60,
-                      remainingSec: timer.remainingSec + 60,
-                      endTimeMs: timer.running ? Date.now() + (timer.remainingSec + 60) * 1000 : null,
-                    })
-                  }
-                  className="py-1.5 rounded-full bg-[#1A1E28] hover:bg-[#232836] text-[11.5px] font-medium cursor-pointer"
-                >
-                  {t.note.addOneMin}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateTimer({
-                      ...timer,
-                      running: false,
-                      remainingSec: timer.totalSec,
-                      endTimeMs: null,
-                    })
-                  }
-                  className="py-1.5 rounded-full bg-[#1A1E28] hover:bg-[#232836] text-[11.5px] font-medium cursor-pointer"
-                >
-                  {t.note.reset}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-2.5 flex items-center justify-between text-[11.5px] text-[#858EA3] gap-2">
-            {editingLabel ? (
-              <input
-                value={timer.label}
-                autoFocus
-                onBlur={() => setEditingLabel(false)}
-                onKeyDown={(e) => e.key === 'Enter' && setEditingLabel(false)}
-                onChange={(e) => onUpdateTimer({ ...timer, label: e.target.value })}
-                className="bg-[#1F2430] text-[#F2F5FB] px-2 py-0.5 rounded text-[11.5px] w-24"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setEditingLabel(true)}
-                className="font-semibold text-[#F2F5FB] hover:text-[#F5A623] cursor-pointer truncate"
-              >
-                {timer.label}
-              </button>
-            )}
-            <span className="tabular-nums truncate">
-              · {t.note.until} {endTimeLabel} · {t.note.total} {Math.round(timer.totalSec / 60)} {t.note.min}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1 mt-2">
-            {[5, 15, 25, 45].map((mins) => (
-              <button
-                key={mins}
-                type="button"
-                onClick={() =>
-                  onUpdateTimer({
-                    ...timer,
-                    totalSec: mins * 60,
-                    remainingSec: mins * 60,
-                    running: true,
-                    endTimeMs: Date.now() + mins * 60_000,
-                  })
-                }
-                className="flex-1 py-1 rounded-full bg-[#181C26] hover:bg-[#232836] text-[11px] text-[#858EA3] hover:text-[#F2F5FB] tabular-nums cursor-pointer"
-              >
-                {mins}м
-              </button>
-            ))}
-          </div>
-        </div>
+        <NoteTimerBlock timer={timer} t={t} onUpdateTimer={onUpdateTimer} />
 
         <div className="h-[1px] bg-white/6 my-2.5" />
 

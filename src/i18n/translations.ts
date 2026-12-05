@@ -34,6 +34,15 @@ export interface Translations {
     shortcutKind: string;
     save: string;
     cancel: string;
+    pickerTitle: string;
+    installedTab: string;
+    manualTab: string;
+    searchApps: string;
+    scanningApps: string;
+    noAppsFound: string;
+    addedBadge: string;
+    refreshApps: string;
+    done: string;
   };
   clipboard: {
     searchPlaceholder: string;
@@ -188,13 +197,25 @@ export interface Translations {
     languageHint: string;
     asWindows: string;
     autoStart: string;
+    autoStartDesc: string;
     hideFullscreen: string;
+    hideFullscreenDesc: string;
     peekFullscreen: string;
+    peekFullscreenDesc: string;
     showCaptures: string;
+    showCapturesDesc: string;
     gpuAccel: string;
+    gpuAccelDesc: string;
+    gpuRestartNotice: string;
     autoHide: string;
+    autoHideDesc: string;
     throughMode: string;
+    throughModeDesc: string;
     notchMode: string;
+    notchModeDesc: string;
+    showSeconds: string;
+    showSecondsDesc: string;
+    loadingSettings: string;
     themeLabel: string;
     themeSystem: string;
     themeDark: string;
@@ -260,6 +281,15 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       shortcutKind: 'Тип',
       save: 'Добавить',
       cancel: 'Отмена',
+      pickerTitle: 'Добавить программу или ярлык',
+      installedTab: 'Программы на ПК',
+      manualTab: 'Вручную',
+      searchApps: 'Поиск программ на компьютере...',
+      scanningApps: 'Сканируем установленные программы...',
+      noAppsFound: 'Ничего не найдено — можно добавить путь вручную',
+      addedBadge: 'Добавлено',
+      refreshApps: 'Обновить список',
+      done: 'Готово',
     },
     clipboard: {
       searchPlaceholder: 'Поиск по истории',
@@ -428,13 +458,25 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       languageHint: 'По умолчанию — как в Windows',
       asWindows: 'Как в Windows',
       autoStart: 'Запускать вместе с Windows',
+      autoStartDesc: 'Запись в HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
       hideFullscreen: 'Прятать в полноэкранных приложениях',
+      hideFullscreenDesc: 'Игры, видео на весь экран, презентации',
       peekFullscreen: 'Выходить над ними, когда курсор у верхнего края',
+      peekFullscreenDesc: 'Удерживайте курсор 0.5с у верхнего края',
       showCaptures: 'Показывать остров на скриншотах и в записи экрана',
+      showCapturesDesc: 'SetWindowDisplayAffinity (WDA_EXCLUDEFROMCAPTURE)',
       gpuAccel: 'Ускорение видеокартой',
+      gpuAccelDesc: 'Отключите при мерцании в тяжёлых играх',
+      gpuRestartNotice: 'Настройка ускорения видеокартой применится после перезапуска Island',
       autoHide: 'Автоскрытие за верхний край экрана',
+      autoHideDesc: 'Скрывать пилюлю за верхнюю границу экрана',
       throughMode: 'Сквозной режим (пропускать клики в покое)',
+      throughModeDesc: 'Пропускать клики мыши сквозь свёрнутую пилюлю',
       notchMode: 'Режим выреза (резервировать полосу сверху)',
+      notchModeDesc: 'Резервировать полосу сверху под остров',
+      showSeconds: 'Показывать секунды в часах',
+      showSecondsDesc: 'Формат ЧЧ:ММ:СС в свёрнутой пилюле',
+      loadingSettings: 'Загрузка настроек...',
       themeLabel: 'Тема оформления',
       themeSystem: 'Как в Windows',
       themeDark: 'Тёмная',
@@ -498,6 +540,15 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       shortcutKind: 'Type',
       save: 'Add',
       cancel: 'Cancel',
+      pickerTitle: 'Add program or shortcut',
+      installedTab: 'Installed apps',
+      manualTab: 'Manual',
+      searchApps: 'Search apps on this PC...',
+      scanningApps: 'Scanning installed programs...',
+      noAppsFound: 'No matching apps — add a path manually',
+      addedBadge: 'Added',
+      refreshApps: 'Refresh list',
+      done: 'Done',
     },
     clipboard: {
       searchPlaceholder: 'Search history',
@@ -666,13 +717,25 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       languageHint: 'Default — match Windows',
       asWindows: 'Match Windows',
       autoStart: 'Launch with Windows',
+      autoStartDesc: 'Registry entry at HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
       hideFullscreen: 'Hide in fullscreen apps',
+      hideFullscreenDesc: 'Fullscreen games, videos, and presentations',
       peekFullscreen: 'Peek over fullscreen when cursor touches top edge',
+      peekFullscreenDesc: 'Hold cursor at the top screen edge for 0.5s',
       showCaptures: 'Show island in screenshots & screen recordings',
+      showCapturesDesc: 'SetWindowDisplayAffinity (WDA_EXCLUDEFROMCAPTURE)',
       gpuAccel: 'GPU hardware acceleration',
+      gpuAccelDesc: 'Disable if you notice flickering in demanding games',
+      gpuRestartNotice: 'GPU acceleration change will take effect after restarting Island',
       autoHide: 'Auto-hide behind top edge',
+      autoHideDesc: 'Tuck the collapsed pill behind the top screen edge until hovered',
       throughMode: 'Click-through mode when collapsed',
+      throughModeDesc: 'Pass mouse clicks through the collapsed pill at rest',
       notchMode: 'Notch mode (reserve top strip)',
+      notchModeDesc: 'Reserve a thin strip at the top edge for Island',
+      showSeconds: 'Show seconds in clock',
+      showSecondsDesc: 'HH:MM:SS format in the collapsed pill',
+      loadingSettings: 'Loading settings...',
       themeLabel: 'Appearance',
       themeSystem: 'Match Windows',
       themeDark: 'Dark',
@@ -697,11 +760,11 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
   },
 };
 
-export function resolveLocale(mode: 'system' | 'ru' | 'en'): LocaleCode {
+export function resolveLocale(mode: 'system' | 'ru' | 'en', osLocale?: string): LocaleCode {
   if (mode === 'ru' || mode === 'en') return mode;
-  if (typeof navigator !== 'undefined') {
-    const lang = navigator.language.toLowerCase();
-    return lang.startsWith('ru') ? 'ru' : 'en';
-  }
-  return 'ru';
+  const candidate =
+    (osLocale && osLocale.trim()) ||
+    (typeof navigator !== 'undefined' ? navigator.language : '') ||
+    'ru';
+  return candidate.toLowerCase().startsWith('ru') ? 'ru' : 'en';
 }

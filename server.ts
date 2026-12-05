@@ -78,6 +78,7 @@ db.exec(`
     target TEXT NOT NULL,
     kind TEXT NOT NULL,
     icon_key TEXT NOT NULL,
+    icon_url TEXT,
     hotkey TEXT
   );
   CREATE TABLE IF NOT EXISTS weather_cities (
@@ -88,6 +89,12 @@ db.exec(`
     lon REAL NOT NULL
   );
 `);
+
+try {
+  db.exec('ALTER TABLE launcher_shortcuts ADD COLUMN icon_url TEXT');
+} catch {
+  // Column already exists
+}
 
 function getKv<T>(key: string, fallback: T): T {
   const row = db.prepare('SELECT value FROM kv_store WHERE key = ?').get(key) as { value: string } | undefined;
@@ -441,7 +448,7 @@ async function startServer() {
       .map((r: any) => ({ ...r, completed: Boolean(r.completed) }));
 
     const shortcuts = db
-      .prepare('SELECT id, name, target, kind, icon_key as iconKey, hotkey FROM launcher_shortcuts')
+      .prepare('SELECT id, name, target, kind, icon_key as iconKey, icon_url as iconUrl, hotkey FROM launcher_shortcuts')
       .all();
 
     const cities = db.prepare('SELECT id, name, country, lat, lon FROM weather_cities').all();
@@ -916,19 +923,66 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Installed apps discovery (web preview / Linux fallback)
+  app.get('/api/apps/installed', (_req, res) => {
+    const apps: Array<{
+      id: string;
+      name: string;
+      target: string;
+      kind: 'app';
+      source: 'start_menu' | 'desktop' | 'system';
+    }> = [];
+    const seen = new Set<string>();
+    const desktopDirs = ['/usr/share/applications', path.join(os.homedir(), '.local/share/applications')];
+    for (const dir of desktopDirs) {
+      if (!fs.existsSync(dir)) continue;
+      try {
+        for (const file of fs.readdirSync(dir)) {
+          if (!file.endsWith('.desktop')) continue;
+          const raw = fs.readFileSync(path.join(dir, file), 'utf8');
+          if (/NoDisplay=true/i.test(raw)) continue;
+          const nameMatch = raw.match(/^Name=(.+)$/m);
+          const execMatch = raw.match(/^Exec=(.+)$/m);
+          const name = nameMatch?.[1]?.trim();
+          const exec = execMatch?.[1]?.replace(/%[a-zA-Z]/g, '').trim();
+          if (name && exec && !seen.has(name.toLowerCase())) {
+            seen.add(name.toLowerCase());
+            apps.push({
+              id: `app-${apps.length}`,
+              name,
+              target: exec,
+              kind: 'app',
+              source: 'start_menu',
+            });
+          }
+        }
+      } catch {
+        // Ignore unreadable desktop dirs
+      }
+    }
+    if (apps.length === 0) {
+      const defaults = [
+        { id: 'app-0', name: 'Brave Browser', target: 'brave.exe', kind: 'app' as const, source: 'desktop' as const },
+        { id: 'app-1', name: 'Telegram Desktop', target: 'Telegram.exe', kind: 'app' as const, source: 'start_menu' as const },
+        { id: 'app-2', name: 'Visual Studio Code', target: 'Code.exe', kind: 'app' as const, source: 'start_menu' as const },
+        { id: 'app-3', name: 'Windows Terminal', target: 'wt.exe', kind: 'app' as const, source: 'system' as const },
+        { id: 'app-4', name: 'Блокнот', target: 'notepad.exe', kind: 'app' as const, source: 'system' as const },
+        { id: 'app-5', name: 'Проводник', target: 'explorer.exe', kind: 'app' as const, source: 'system' as const },
+      ];
+      apps.push(...defaults);
+    }
+    apps.sort((a, b) => a.name.localeCompare(b.name));
+    res.json(apps);
+  });
+
   // Shortcuts
   app.post('/api/shortcuts', (req, res) => {
-    const { name, target, kind = 'app', iconKey = 'app', hotkey = null } = req.body;
+    const { name, target, kind = 'app', iconKey = 'app', iconUrl = null, hotkey = null } = req.body;
     const id = `sc-${crypto.randomUUID().slice(0, 6)}`;
-    db.prepare('INSERT INTO launcher_shortcuts (id, name, target, kind, icon_key, hotkey) VALUES (?, ?, ?, ?, ?, ?)').run(
-      id,
-      name,
-      target,
-      kind,
-      iconKey,
-      hotkey
-    );
-    res.json({ id, name, target, kind, iconKey, hotkey });
+    db.prepare(
+      'INSERT INTO launcher_shortcuts (id, name, target, kind, icon_key, icon_url, hotkey) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, name, target, kind, iconKey, iconUrl, hotkey);
+    res.json({ id, name, target, kind, iconKey, iconUrl: iconUrl || undefined, hotkey });
   });
 
   app.delete('/api/shortcuts/:id', (req, res) => {

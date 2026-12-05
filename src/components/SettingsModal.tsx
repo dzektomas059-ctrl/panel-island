@@ -41,6 +41,7 @@ import { bridge, isTauriRuntime } from '../lib/bridge';
 interface SettingsModalProps {
   initialSection?: SettingsSectionId;
   embeddedWindow?: boolean;
+  isLightTheme?: boolean;
   settings: IslandSettings;
   audio: AudioState;
   cities: WeatherCity[];
@@ -104,7 +105,17 @@ const LIVE_EVENT_LABELS: { id: LivePillStateId; label: string; desc: string }[] 
   { id: 'holiday', label: 'Праздничный декор', desc: 'Новогодний снег и светящаяся гирлянда' },
 ];
 
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+function Toggle({
+  checked,
+  onChange,
+  label,
+  isLightTheme = false,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label?: string;
+  isLightTheme?: boolean;
+}) {
   return (
     <button
       type="button"
@@ -113,7 +124,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
       aria-label={label}
       onClick={() => onChange(!checked)}
       className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
-        checked ? 'bg-[#7C96FF]' : 'bg-[#252A38]'
+        checked ? 'bg-[#6E87FF]' : isLightTheme ? 'bg-slate-300' : 'bg-[#252A38]'
       }`}
     >
       <span
@@ -128,6 +139,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialSection = 'general',
   embeddedWindow = false,
+  isLightTheme = false,
   settings,
   audio,
   cities,
@@ -140,6 +152,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onNotify,
 }) => {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+
+  const th = {
+    windowShell: isLightTheme
+      ? 'bg-[#F5F7FC] border-slate-900/12 text-[#0D111A]'
+      : 'bg-[#0E1016] border-[rgba(200,220,255,0.12)] text-[#F2F5FB]',
+    modalShell: isLightTheme
+      ? 'bg-[#F5F7FC] border-slate-900/12 text-[#0D111A]'
+      : 'bg-[#0E1016] border-[rgba(200,220,255,0.1)] text-[#F2F5FB]',
+    sidebar: isLightTheme ? 'bg-[#ECEFF7] border-slate-900/8' : 'bg-[#0B0D12] border-white/6',
+    logoTile: isLightTheme ? 'bg-white border-slate-900/10 shadow-xs' : 'bg-[#161922] border-white/8',
+    logoPill: isLightTheme ? 'bg-[#0D111A] border-slate-900/20' : 'bg-[#08090C] border-white/25',
+    navActive: isLightTheme
+      ? 'bg-white text-[#0D111A] font-medium shadow-xs'
+      : 'bg-[#1D212D] text-[#F2F5FB] font-medium',
+    navIdle: isLightTheme
+      ? 'text-slate-600 hover:text-[#0D111A] hover:bg-white/65'
+      : 'text-[#858EA3] hover:text-[#F2F5FB] hover:bg-[#141720]',
+    border: isLightTheme ? 'border-slate-900/8' : 'border-white/6',
+    divide: isLightTheme ? 'divide-slate-900/8' : 'divide-white/6',
+    muted: isLightTheme ? 'text-slate-500' : 'text-[#858EA3]',
+    subtle: isLightTheme ? 'text-slate-400' : 'text-[#545C70]',
+    closeBtn: isLightTheme
+      ? 'bg-slate-200/80 hover:bg-slate-300/80 text-slate-600 hover:text-[#0D111A]'
+      : 'bg-[#161922] hover:bg-[#1F2430] text-[#858EA3] hover:text-[#F2F5FB]',
+    previewBox: isLightTheme ? 'bg-white border-slate-900/8 shadow-xs' : 'bg-[#161922] border-white/6',
+    previewPill: isLightTheme
+      ? 'bg-white/95 border-slate-900/12 text-[#0D111A] shadow-md'
+      : 'bg-[#08090C] border-white/10 text-[#F2F5FB] shadow-lg',
+    card: isLightTheme ? 'bg-white border-slate-900/8 shadow-xs' : 'bg-[#141720] border-white/6',
+    cardAlt: isLightTheme ? 'bg-slate-50 border-slate-900/8' : 'bg-[#12151C] border-white/6',
+    segWrap: isLightTheme ? 'bg-slate-200/75' : 'bg-[#0B0D12]',
+    segActive: isLightTheme ? 'bg-white text-[#0D111A] shadow-xs font-medium' : 'bg-[#232836] text-[#F2F5FB]',
+    segIdle: isLightTheme ? 'text-slate-600 hover:text-[#0D111A]' : 'text-[#858EA3]',
+    input: isLightTheme
+      ? 'bg-slate-100/90 border-slate-900/12 text-[#0D111A] placeholder:text-slate-400'
+      : 'bg-[#0B0D12] border-white/10 text-[#F2F5FB]',
+    btnSecondary: isLightTheme
+      ? 'bg-slate-200/85 hover:bg-slate-300/85 text-[#0D111A]'
+      : 'bg-[#232836] hover:bg-[#2F364A] text-[#F2F5FB]',
+    chipIdle: isLightTheme
+      ? 'bg-slate-100 border-slate-900/10 text-slate-700 hover:bg-slate-200/75'
+      : 'bg-[#181C26] border-white/8 text-[#CBD5E1]',
+    chipActive: isLightTheme
+      ? 'bg-[#EEF2FF] border-[#4F6EF7] text-[#1E293B]'
+      : 'bg-[#1D2234] border-[#7C96FF] text-[#F2F5FB]',
+    pillTag: isLightTheme
+      ? 'bg-slate-100 border border-slate-900/10 text-slate-700'
+      : 'bg-[#0B0D12] border border-white/6 text-[#9CA6BD]',
+  };
 
   useEffect(() => {
     setSection(initialSection);
@@ -221,20 +282,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className={
           embeddedWindow
-            ? 'w-full h-full rounded-[22px] bg-[#0E1016] border border-[rgba(200,220,255,0.12)] shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden text-[#F2F5FB]'
-            : 'w-full max-w-[920px] h-[640px] rounded-[24px] bg-[#0E1016] border border-[rgba(200,220,255,0.1)] shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden text-[#F2F5FB]'
+            ? `w-full h-full rounded-[22px] border shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden ${th.windowShell}`
+            : `w-full max-w-[920px] h-[640px] rounded-[24px] border shadow-2xl grid grid-cols-[235px_1fr] overflow-hidden ${th.modalShell}`
         }
       >
         {/* Left Sidebar */}
-        <aside className="bg-[#0B0D12] border-r border-white/6 p-4 flex flex-col justify-between min-h-0">
+        <aside className={`border-r p-4 flex flex-col justify-between min-h-0 ${th.sidebar}`}>
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="flex items-center gap-3 px-2 pb-3 shrink-0">
-              <div className="w-10 h-10 rounded-xl bg-[#161922] border border-white/8 flex items-center justify-center">
-                <div className="w-6 h-3 rounded-full bg-[#08090C] border border-white/25" />
+              <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${th.logoTile}`}>
+                <div className={`w-6 h-3 rounded-full border ${th.logoPill}`} />
               </div>
               <div>
                 <div className="text-[14.5px] font-semibold leading-tight">Island</div>
-                <div className="text-[11px] text-[#858EA3]">{t.settings.version}</div>
+                <div className={`text-[11px] ${th.muted}`}>{t.settings.version}</div>
               </div>
             </div>
 
@@ -248,9 +309,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     onClick={() => setSection(item.id)}
                     className={`w-full px-3 py-1.5 rounded-[12px] text-[13px] flex items-center justify-between cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-[#1D212D] text-[#F2F5FB] font-medium'
-                        : 'text-[#858EA3] hover:text-[#F2F5FB] hover:bg-[#141720]'
+                      active ? th.navActive : th.navIdle
                     }`}
                   >
                     <span className="inline-flex items-center gap-2.5 truncate">
@@ -264,8 +323,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </nav>
           </div>
 
-          <div className="pt-3 border-t border-white/6 space-y-2 px-2 shrink-0">
-            <div className="text-[11px] text-[#545C70]">{t.settings.autoSaved}</div>
+          <div className={`pt-3 border-t space-y-2 px-2 shrink-0 ${th.border}`}>
+            <div className={`text-[11px] ${th.subtle}`}>{t.settings.autoSaved}</div>
             <button
               type="button"
               onClick={onExitApp}
@@ -285,7 +344,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Закрыть настройки"
-              className="p-2 rounded-full bg-[#161922] hover:bg-[#1F2430] text-[#858EA3] hover:text-[#F2F5FB] cursor-pointer"
+              className={`p-2 rounded-full cursor-pointer transition-colors ${th.closeBtn}`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -293,9 +352,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="flex-1 overflow-y-auto island-scroll px-6 pb-6 space-y-4">
             {/* Live Collapsed Pill Preview */}
-            <div className="rounded-[20px] bg-[#161922] border border-white/6 p-4 flex flex-col items-center justify-between min-h-[126px]">
+            <div className={`rounded-[20px] border p-4 flex flex-col items-center justify-between min-h-[126px] ${th.previewBox}`}>
               <div className="flex flex-col items-center">
-                <div className="bg-[#08090C] border border-white/10 rounded-full px-4 h-[34px] inline-flex items-center gap-3 shadow-lg">
+                <div className={`border rounded-full px-4 h-[34px] inline-flex items-center gap-3 ${th.previewPill}`}>
                   {settings.character !== 'liquid' && settings.character !== 'none' && (
                     <CharacterRenderer
                       character={settings.character}
@@ -304,7 +363,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   )}
                   <span className="text-[12.5px] font-semibold tabular-nums">15:45</span>
-                  <span className="text-[11.5px] text-[#858EA3] tabular-nums">76%</span>
+                  <span className={`text-[11.5px] tabular-nums ${th.muted}`}>76%</span>
                   <span className="text-[12px] tabular-nums">18°</span>
                 </div>
                 <LiquidEdgeCanvas
@@ -321,14 +380,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   hoverPoint={{ x: 110, y: 0, active: false }}
                 />
               </div>
-              <div className="w-full text-left text-[11.5px] text-[#858EA3]">{t.settings.collapsedPreview}</div>
+              <div className={`w-full text-left text-[11.5px] ${th.muted}`}>{t.settings.collapsedPreview}</div>
             </div>
 
             {/* 1. CHARACTER */}
             {section === 'character' && (
               <div className="space-y-4">
-                <div className="rounded-[18px] bg-[#141720] border border-white/6 p-3.5 space-y-2.5">
-                  <div className="text-[12px] text-[#858EA3]">Посмотреть реакцию:</div>
+                <div className={`rounded-[18px] border p-3.5 space-y-2.5 ${th.card}`}>
+                  <div className={`text-[12px] ${th.muted}`}>Посмотреть реакцию:</div>
                   <div className="flex flex-wrap gap-1.5">
                     {REACTIONS.map((r) => (
                       <button
@@ -336,16 +395,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         onClick={() => setPreviewReaction(r.id)}
                         className={`px-3 py-1 rounded-full text-[12px] cursor-pointer ${
-                          previewReaction === r.id ? 'bg-[#282E3E] text-[#F2F5FB]' : 'bg-[#1A1E28] text-[#858EA3]'
+                          previewReaction === r.id
+                            ? isLightTheme
+                              ? 'bg-[#EEF2FF] text-[#1E293B] border border-[#6E87FF]/40'
+                              : 'bg-[#282E3E] text-[#F2F5FB]'
+                            : isLightTheme
+                              ? 'bg-slate-100 text-slate-600'
+                              : 'bg-[#1A1E28] text-[#858EA3]'
                         }`}
                       >
                         {r.label}
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-white/6">
+                  <div className={`flex items-center justify-between pt-2 border-t ${th.border}`}>
                     <span className="text-[12.5px]">Оставлять жидкий край под персонажем</span>
                     <Toggle
+                      isLightTheme={isLightTheme}
                       checked={settings.keepLiquidEdgeWithCharacter}
                       onChange={(v) => onUpdateSettings({ keepLiquidEdgeWithCharacter: v })}
                     />
@@ -362,11 +428,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => onUpdateSettings({ character: ch.id })}
                         className={`rounded-[16px] p-3 text-left transition-all cursor-pointer border ${
                           selected
-                            ? 'bg-[#181D2B] border-[#6E87FF]'
-                            : 'bg-[#12151C] border-white/6 hover:bg-[#191D27]'
+                            ? isLightTheme
+                              ? 'bg-[#EEF2FF] border-[#4F6EF7]'
+                              : 'bg-[#181D2B] border-[#6E87FF]'
+                            : isLightTheme
+                              ? 'bg-white border-slate-900/8 hover:bg-slate-50 shadow-xs'
+                              : 'bg-[#12151C] border-white/6 hover:bg-[#191D27]'
                         }`}
                       >
-                        <div className="h-12 rounded-xl bg-[#08090C] flex items-center justify-center mb-2.5">
+                        <div className={`h-12 rounded-xl flex items-center justify-center mb-2.5 ${isLightTheme ? 'bg-slate-900/90' : 'bg-[#08090C]'}`}>
                           {ch.id === 'liquid' ? (
                             <div className="w-16 h-3 rounded-full bg-[#1C202B] border-b border-[#6E87FF]/40" />
                           ) : ch.id === 'none' ? (
@@ -376,7 +446,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )}
                         </div>
                         <div className="text-[13px] font-semibold leading-tight">{ch.nameRu}</div>
-                        <div className="text-[11px] text-[#858EA3] line-clamp-2 mt-0.5">{ch.descRu}</div>
+                        <div className={`text-[11px] line-clamp-2 mt-0.5 ${th.muted}`}>{ch.descRu}</div>
                       </button>
                     );
                   })}
@@ -386,20 +456,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 2. HOLIDAYS */}
             {section === 'holidays' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
+              <div className={`rounded-[18px] border divide-y ${th.card} ${th.divide}`}>
                 <div className="p-4 flex items-center justify-between gap-4">
                   <div>
                     <div className="text-[13.5px] font-medium">Праздничный режим</div>
-                    <div className="text-[12px] text-[#858EA3]">Снег и новогодний декор на острове</div>
+                    <div className={`text-[12px] ${th.muted}`}>Снег и новогодний декор на острове</div>
                   </div>
-                  <div className="inline-flex bg-[#0B0D12] p-1 rounded-xl">
+                  <div className={`inline-flex p-1 rounded-xl ${th.segWrap}`}>
                     {(['off', 'winter', 'always'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => onUpdateSettings({ holidayMode: m })}
                         className={`px-3 py-1 rounded-lg text-[12px] cursor-pointer ${
-                          settings.holidayMode === m ? 'bg-[#232836] text-[#F2F5FB]' : 'text-[#858EA3]'
+                          settings.holidayMode === m ? th.segActive : th.segIdle
                         }`}
                       >
                         {m === 'off' ? 'Выкл' : m === 'winter' ? 'Зимой' : 'Всегда'}
@@ -410,36 +480,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="p-4 flex items-center justify-between">
                   <div>
                     <div className="text-[13.5px] font-medium">RGB-гирлянда по контуру</div>
-                    <div className="text-[12px] text-[#858EA3]">Светящиеся огни по краю пилюли</div>
+                    <div className={`text-[12px] ${th.muted}`}>Светящиеся огни по краю пилюли</div>
                   </div>
-                  <Toggle checked={settings.holidayGarland} onChange={(v) => onUpdateSettings({ holidayGarland: v })} />
+                  <Toggle isLightTheme={isLightTheme} checked={settings.holidayGarland} onChange={(v) => onUpdateSettings({ holidayGarland: v })} />
                 </div>
                 <div className="p-4 flex items-center justify-between">
                   <div>
                     <div className="text-[13.5px] font-medium">Снег по всему экрану</div>
-                    <div className="text-[12px] text-[#858EA3]">Лёгкие снежинки поверх рабочего стола</div>
+                    <div className={`text-[12px] ${th.muted}`}>Лёгкие снежинки поверх рабочего стола</div>
                   </div>
-                  <Toggle checked={settings.holidaySnowOnScreen} onChange={(v) => onUpdateSettings({ holidaySnowOnScreen: v })} />
+                  <Toggle isLightTheme={isLightTheme} checked={settings.holidaySnowOnScreen} onChange={(v) => onUpdateSettings({ holidaySnowOnScreen: v })} />
                 </div>
               </div>
             )}
 
             {/* 3. GENERAL */}
             {section === 'general' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
+              <div className={`rounded-[18px] border divide-y ${th.card} ${th.divide}`}>
                 <div className="p-4 flex items-center justify-between gap-4">
                   <div>
                     <div className="text-[13.5px] font-medium">{t.settings.language}</div>
-                    <div className="text-[12px] text-[#858EA3]">{t.settings.languageHint}</div>
+                    <div className={`text-[12px] ${th.muted}`}>{t.settings.languageHint}</div>
                   </div>
-                  <div className="inline-flex bg-[#0B0D12] p-1 rounded-xl">
+                  <div className={`inline-flex p-1 rounded-xl ${th.segWrap}`}>
                     {([['system', t.settings.asWindows], ['ru', 'Русский'], ['en', 'English']] as const).map(([code, label]) => (
                       <button
                         key={code}
                         type="button"
                         onClick={() => onUpdateSettings({ language: code })}
                         className={`px-3 py-1 rounded-lg text-[12px] cursor-pointer ${
-                          settings.language === code ? 'bg-[#232836] text-[#F2F5FB]' : 'text-[#858EA3]'
+                          settings.language === code ? th.segActive : th.segIdle
                         }`}
                       >
                         {label}
@@ -452,14 +522,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="text-[13.5px] font-medium">{t.settings.themeLabel}</div>
                   </div>
-                  <div className="inline-flex bg-[#0B0D12] p-1 rounded-xl">
+                  <div className={`inline-flex p-1 rounded-xl ${th.segWrap}`}>
                     {([['system', t.settings.themeSystem], ['dark', t.settings.themeDark], ['light', t.settings.themeLight]] as const).map(([code, label]) => (
                       <button
                         key={code}
                         type="button"
                         onClick={() => onUpdateSettings({ theme: code })}
                         className={`px-3 py-1 rounded-lg text-[12px] cursor-pointer ${
-                          settings.theme === code ? 'bg-[#232836] text-[#F2F5FB]' : 'text-[#858EA3]'
+                          settings.theme === code ? th.segActive : th.segIdle
                         }`}
                       >
                         {label}
@@ -469,29 +539,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {[
-                  { key: 'autoStart' as const, title: t.settings.autoStart, desc: 'Запись в HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' },
-                  { key: 'hideInFullscreen' as const, title: t.settings.hideFullscreen, desc: 'Игры, видео на весь экран, презентации' },
-                  { key: 'peekOverFullscreen' as const, title: t.settings.peekFullscreen, desc: 'Удерживайте курсор 0.5с у верхнего края' },
-                  { key: 'showInCaptures' as const, title: t.settings.showCaptures, desc: 'SetWindowDisplayAffinity (WDA_EXCLUDEFROMCAPTURE)' },
-                  { key: 'gpuAcceleration' as const, title: t.settings.gpuAccel, desc: 'Отключите при мерцании в тяжёлых играх' },
-                  { key: 'autoHide' as const, title: t.settings.autoHide, desc: 'Скрывать пилюлю за верхнюю границу экрана' },
-                  { key: 'throughMode' as const, title: t.settings.throughMode, desc: 'Пропускать клики мыши сквозь свёрнутую пилюлю' },
-                  { key: 'notchMode' as const, title: t.settings.notchMode, desc: 'Резервировать полосу сверху под остров' },
-                  { key: 'showSeconds' as const, title: 'Показывать секунды в часах', desc: 'Формат ЧЧ:ММ:СС в свёрнутой пилюле' },
+                  { key: 'autoStart' as const, title: t.settings.autoStart, desc: t.settings.autoStartDesc },
+                  { key: 'hideInFullscreen' as const, title: t.settings.hideFullscreen, desc: t.settings.hideFullscreenDesc },
+                  { key: 'peekOverFullscreen' as const, title: t.settings.peekFullscreen, desc: t.settings.peekFullscreenDesc },
+                  { key: 'showInCaptures' as const, title: t.settings.showCaptures, desc: t.settings.showCapturesDesc },
+                  { key: 'gpuAcceleration' as const, title: t.settings.gpuAccel, desc: t.settings.gpuAccelDesc },
+                  { key: 'autoHide' as const, title: t.settings.autoHide, desc: t.settings.autoHideDesc },
+                  { key: 'throughMode' as const, title: t.settings.throughMode, desc: t.settings.throughModeDesc },
+                  { key: 'notchMode' as const, title: t.settings.notchMode, desc: t.settings.notchModeDesc },
+                  { key: 'showSeconds' as const, title: t.settings.showSeconds, desc: t.settings.showSecondsDesc },
                 ].map((row) => (
                   <div key={row.key} className="p-4 flex items-center justify-between gap-4">
                     <div>
                       <div className="text-[13.5px] font-medium">{row.title}</div>
-                      <div className="text-[12px] text-[#858EA3]">{row.desc}</div>
+                      <div className={`text-[12px] ${th.muted}`}>{row.desc}</div>
                     </div>
-                    <Toggle checked={settings[row.key]} onChange={(v) => onUpdateSettings({ [row.key]: v })} label={row.title} />
+                    <Toggle isLightTheme={isLightTheme} checked={settings[row.key]} onChange={(v) => onUpdateSettings({ [row.key]: v })} label={row.title} />
                   </div>
                 ))}
 
                 <div className="p-4 flex items-center justify-between gap-4">
                   <div>
                     <div className="text-[13.5px] font-medium">{t.settings.scale}</div>
-                    <div className="text-[12px] text-[#858EA3] tabular-nums">{settings.scalePct}%</div>
+                    <div className={`text-[12px] tabular-nums ${th.muted}`}>{settings.scalePct}%</div>
                   </div>
                   <input
                     type="range"
@@ -509,13 +579,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* 3.5 AUTOSTART / SYSTEM STARTUP */}
             {section === 'autostart' && (
               <div className="space-y-4">
-                <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 flex items-center justify-between gap-4">
+                <div className={`rounded-[18px] border p-4 flex items-center justify-between gap-4 ${th.card}`}>
                   <div className="flex items-start gap-3 min-w-0">
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                         settings.autoStart
-                          ? 'bg-[#6E87FF]/20 text-[#7C96FF]'
-                          : 'bg-[#1C202B] text-[#858EA3]'
+                          ? 'bg-[#6E87FF]/20 text-[#6E87FF]'
+                          : isLightTheme
+                            ? 'bg-slate-100 text-slate-500'
+                            : 'bg-[#1C202B] text-[#858EA3]'
                       }`}
                     >
                       <Rocket className="w-5 h-5" />
@@ -527,48 +599,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           data-testid="autostart-status-badge"
                           className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
                             settings.autoStart
-                              ? 'bg-[#22C55E]/15 text-[#4ADE80]'
-                              : 'bg-[#252A38] text-[#858EA3]'
+                              ? 'bg-[#22C55E]/15 text-[#16A34A]'
+                              : isLightTheme
+                                ? 'bg-slate-200 text-slate-600'
+                                : 'bg-[#252A38] text-[#858EA3]'
                           }`}
                         >
                           {settings.autoStart ? t.settings.autostartStatusOn : t.settings.autostartStatusOff}
                         </span>
                       </div>
-                      <div className="text-[12px] text-[#858EA3] mt-1">{t.settings.autostartCardDesc}</div>
-                      <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B0D12] border border-white/6 text-[11px] font-mono text-[#9CA6BD]">
+                      <div className={`text-[12px] mt-1 ${th.muted}`}>{t.settings.autostartCardDesc}</div>
+                      <div className={`mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono ${th.pillTag}`}>
                         HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Island
                       </div>
                     </div>
                   </div>
                   <Toggle
+                    isLightTheme={isLightTheme}
                     checked={settings.autoStart}
                     onChange={(v) => onUpdateSettings({ autoStart: v })}
                     label={t.settings.autostartCardTitle}
                   />
                 </div>
 
-                <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
-                  <div className="px-4 py-3 text-[12.5px] font-medium text-[#858EA3]">
+                <div className={`rounded-[18px] border divide-y ${th.card} ${th.divide}`}>
+                  <div className={`px-4 py-3 text-[12.5px] font-medium ${th.muted}`}>
                     {t.settings.autostartBehaviorTitle}
                   </div>
                   {[
-                    { key: 'hideInFullscreen' as const, title: t.settings.hideFullscreen, desc: 'Автоматически скрывать остров в полноэкранных играх и видео' },
-                    { key: 'autoHide' as const, title: t.settings.autoHide, desc: 'Скрывать пилюлю за верхнюю границу экрана, пока не подведён курсор' },
-                    { key: 'throughMode' as const, title: t.settings.throughMode, desc: 'Пропускать клики мыши сквозь свёрнутую пилюлю' },
-                    { key: 'notchMode' as const, title: t.settings.notchMode, desc: 'Резервировать узкую полосу сверху под остров' },
-                    { key: 'showInCaptures' as const, title: t.settings.showCaptures, desc: 'SetWindowDisplayAffinity (WDA_EXCLUDEFROMCAPTURE)' },
+                    { key: 'hideInFullscreen' as const, title: t.settings.hideFullscreen, desc: t.settings.hideFullscreenDesc },
+                    { key: 'autoHide' as const, title: t.settings.autoHide, desc: t.settings.autoHideDesc },
+                    { key: 'throughMode' as const, title: t.settings.throughMode, desc: t.settings.throughModeDesc },
+                    { key: 'notchMode' as const, title: t.settings.notchMode, desc: t.settings.notchModeDesc },
+                    { key: 'showInCaptures' as const, title: t.settings.showCaptures, desc: t.settings.showCapturesDesc },
                   ].map((row) => (
                     <div key={row.key} className="p-4 flex items-center justify-between gap-4">
                       <div>
                         <div className="text-[13.5px] font-medium">{row.title}</div>
-                        <div className="text-[12px] text-[#858EA3]">{row.desc}</div>
+                        <div className={`text-[12px] ${th.muted}`}>{row.desc}</div>
                       </div>
-                      <Toggle checked={settings[row.key]} onChange={(v) => onUpdateSettings({ [row.key]: v })} label={row.title} />
+                      <Toggle isLightTheme={isLightTheme} checked={settings[row.key]} onChange={(v) => onUpdateSettings({ [row.key]: v })} label={row.title} />
                     </div>
                   ))}
                 </div>
 
-                <div className="rounded-[16px] bg-[#12151C] border border-white/6 p-3.5 flex items-start gap-2.5 text-[12px] text-[#858EA3]">
+                <div className={`rounded-[16px] border p-3.5 flex items-start gap-2.5 text-[12px] ${th.cardAlt} ${th.muted}`}>
                   <ShieldCheck className="w-4 h-4 text-[#6E87FF] shrink-0 mt-0.5" />
                   <span>{t.settings.autostartSilentNote}</span>
                 </div>
@@ -577,7 +652,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 4. HOTKEYS */}
             {section === 'hotkeys' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
+              <div className={`rounded-[18px] border divide-y ${th.card} ${th.divide}`}>
                 {settings.hotkeys.map((hk) => {
                   const isRec = recordingHotkeyId === hk.id;
                   const status = hotkeyStatuses.find((s) => s.id === hk.id);
@@ -619,10 +694,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => setRecordingHotkeyId(isRec ? null : hk.id)}
                         className={`px-3 py-1.5 rounded-xl font-mono text-[12px] cursor-pointer border shrink-0 ${
                           isRec
-                            ? 'bg-[#6E87FF]/20 border-[#6E87FF] text-[#F2F5FB]'
+                            ? 'bg-[#6E87FF]/20 border-[#6E87FF]'
                             : failed
-                              ? 'bg-[#0B0D12] border-[#F5A623]/50 text-[#F5A623]'
-                              : 'bg-[#0B0D12] border-white/10 text-[#CBD5E1]'
+                              ? `${th.input} border-[#F5A623]/50 text-[#F5A623]`
+                              : th.input
                         }`}
                       >
                         {isRec ? 'Нажмите сочетание...' : hk.keys}
@@ -636,7 +711,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* 5. AI */}
             {section === 'ai' && (
               <div className="space-y-4">
-                <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 space-y-3">
+                <div className={`rounded-[18px] border p-4 space-y-3 ${th.card}`}>
                   <div className="text-[13.5px] font-medium">Провайдер ИИ</div>
                   <div className="flex flex-wrap gap-2">
                     {AI_PRESETS.map((p) => {
@@ -656,14 +731,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             })
                           }
                           className={`px-3 py-1.5 rounded-xl text-[12.5px] inline-flex items-center gap-1.5 cursor-pointer border ${
-                            active
-                              ? 'bg-[#1D2234] border-[#7C96FF] text-[#F2F5FB]'
-                              : 'bg-[#181C26] border-white/8 text-[#CBD5E1]'
+                            active ? th.chipActive : th.chipIdle
                           }`}
                         >
                           <span>{p.label}</span>
                           {p.badge && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#4ADE80] text-[10px]">
+                            <span className="px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#16A34A] text-[10px]">
                               {p.badge}
                             </span>
                           )}
@@ -680,7 +753,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         value={aiKeyInput}
                         onChange={(e) => setAiKeyInput(e.target.value)}
                         placeholder={settings.ai.hasKey ? '•••••••• (ключ сохранён)' : 'Вставьте API-ключ...'}
-                        className="flex-1 px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12.5px]"
+                        className={`flex-1 px-3 py-2 rounded-xl border text-[12.5px] ${th.input}`}
                       />
                       <button
                         type="button"
@@ -691,7 +764,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           setAiKeyInput('');
                           onNotify('Ключ ИИ сохранён');
                         }}
-                        className="px-3.5 py-2 rounded-xl bg-[#232836] hover:bg-[#2F364A] text-[12.5px] cursor-pointer"
+                        className={`px-3.5 py-2 rounded-xl text-[12.5px] cursor-pointer ${th.btnSecondary}`}
                       >
                         Сохранить
                       </button>
@@ -715,13 +788,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={settings.ai.baseUrl}
                       onChange={(e) => onUpdateSettings({ ai: { ...settings.ai, baseUrl: e.target.value } })}
                       placeholder="Base URL"
-                      className="px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px] font-mono"
+                      className={`px-3 py-2 rounded-xl border text-[12px] font-mono ${th.input}`}
                     />
                     <input
                       value={settings.ai.model}
                       onChange={(e) => onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })}
                       placeholder="Model ID"
-                      className="px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px] font-mono"
+                      className={`px-3 py-2 rounded-xl border text-[12px] font-mono ${th.input}`}
                     />
                   </div>
 
@@ -730,7 +803,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       onClick={handleTestAi}
                       disabled={testingAi}
-                      className="px-3.5 py-1.5 rounded-xl bg-[#6E87FF] text-[#08090C] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-xl bg-[#6E87FF] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {testingAi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       Проверить ключ
@@ -739,7 +812,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <select
                         value={settings.ai.model}
                         onChange={(e) => onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })}
-                        className="px-3 py-1.5 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px]"
+                        className={`px-3 py-1.5 rounded-xl border text-[12px] ${th.input}`}
                       >
                         {modelsList.map((m) => (
                           <option key={m} value={m}>
@@ -755,7 +828,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 6. VOICE TO TEXT */}
             {section === 'voice' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 space-y-3.5">
+              <div className={`rounded-[18px] border p-4 space-y-3.5 ${th.card}`}>
                 <div className="flex flex-wrap gap-2">
                   {([
                     ['groq', 'Groq · Whisper', 'https://api.groq.com/openai/v1', 'whisper-large-v3-turbo'],
@@ -767,7 +840,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       onClick={() => onUpdateSettings({ stt: { ...settings.stt, provider: id, baseUrl: url, model } })}
                       className={`px-3 py-1.5 rounded-xl text-[12.5px] cursor-pointer border ${
-                        settings.stt.provider === id ? 'bg-[#1D2234] border-[#7C96FF]' : 'bg-[#181C26] border-white/8'
+                        settings.stt.provider === id ? th.chipActive : th.chipIdle
                       }`}
                     >
                       {label}
@@ -779,12 +852,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <input
                     value={settings.stt.baseUrl}
                     onChange={(e) => onUpdateSettings({ stt: { ...settings.stt, baseUrl: e.target.value } })}
-                    className="px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px] font-mono"
+                    className={`px-3 py-2 rounded-xl border text-[12px] font-mono ${th.input}`}
                   />
                   <input
                     value={settings.stt.model}
                     onChange={(e) => onUpdateSettings({ stt: { ...settings.stt, model: e.target.value } })}
-                    className="px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px] font-mono"
+                    className={`px-3 py-2 rounded-xl border text-[12px] font-mono ${th.input}`}
                   />
                 </div>
 
@@ -794,7 +867,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={sttKeyInput}
                     onChange={(e) => setSttKeyInput(e.target.value)}
                     placeholder="Используется ключ из раздела ИИ (или введите отдельный)"
-                    className="flex-1 px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px]"
+                    className={`flex-1 px-3 py-2 rounded-xl border text-[12px] ${th.input}`}
                   />
                   <button
                     type="button"
@@ -805,22 +878,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setSttKeyInput('');
                       onNotify('Ключ диктовки сохранён');
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-[#232836] text-[12px] cursor-pointer"
+                    className={`px-3.5 py-2 rounded-xl text-[12px] cursor-pointer ${th.btnSecondary}`}
                   >
                     Сохранить
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-white/6">
+                <div className={`flex items-center justify-between pt-2 border-t ${th.border}`}>
                   <span className="text-[13px]">Язык речи</span>
-                  <div className="inline-flex bg-[#0B0D12] p-1 rounded-xl">
+                  <div className={`inline-flex p-1 rounded-xl ${th.segWrap}`}>
                     {([['auto', 'Авто'], ['ru', 'Русский'], ['en', 'English']] as const).map(([code, lbl]) => (
                       <button
                         key={code}
                         type="button"
                         onClick={() => onUpdateSettings({ stt: { ...settings.stt, language: code } })}
                         className={`px-3 py-1 rounded-lg text-[12px] cursor-pointer ${
-                          settings.stt.language === code ? 'bg-[#232836]' : 'text-[#858EA3]'
+                          settings.stt.language === code ? th.segActive : th.segIdle
                         }`}
                       >
                         {lbl}
@@ -829,9 +902,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-white/6">
+                <div className={`flex items-center justify-between pt-2 border-t ${th.border}`}>
                   <span className="text-[13px]">Сразу вставлять распознанный текст в активное окно</span>
                   <Toggle
+                    isLightTheme={isLightTheme}
                     checked={settings.stt.autoPaste}
                     onChange={(v) => onUpdateSettings({ stt: { ...settings.stt, autoPaste: v } })}
                   />
@@ -841,16 +915,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 7. WEATHER */}
             {section === 'weather' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 space-y-3">
+              <div className={`rounded-[18px] border p-4 space-y-3 ${th.card}`}>
                 <div className="text-[13px] font-medium">Сохранённые города (MET Norway API)</div>
                 <div className="space-y-2">
                   {cities.map((c) => (
-                    <div key={c.id} className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/6">
+                    <div key={c.id} className={`flex items-center justify-between px-3 py-2 rounded-xl border ${th.input}`}>
                       <span className="text-[13px]">
-                        {c.name}, {c.country} <span className="text-[11px] text-[#545C70] tabular-nums">({c.lat.toFixed(2)}, {c.lon.toFixed(2)})</span>
+                        {c.name}, {c.country} <span className={`text-[11px] tabular-nums ${th.subtle}`}>({c.lat.toFixed(2)}, {c.lon.toFixed(2)})</span>
                       </span>
                       {cities.length > 1 && (
-                        <button type="button" onClick={() => onRemoveCity(c.id)} className="text-[#858EA3] hover:text-[#EF4444] cursor-pointer">
+                        <button type="button" onClick={() => onRemoveCity(c.id)} className={`${th.muted} hover:text-[#EF4444] cursor-pointer`}>
                           <X className="w-4 h-4" />
                         </button>
                       )}
@@ -862,13 +936,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 8. SOUND */}
             {section === 'sound' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 space-y-3">
+              <div className={`rounded-[18px] border p-4 space-y-3 ${th.card}`}>
                 <div>
                   <div className="text-[13px] font-medium mb-1.5">Устройство вывода</div>
                   <select
                     value={audio.activeDeviceId}
                     onChange={(e) => onUpdateAudio({ activeDeviceId: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[13px]"
+                    className={`w-full px-3 py-2 rounded-xl border text-[13px] ${th.input}`}
                   >
                     {audio.devices.map((d) => (
                       <option key={d.id} value={d.id}>
@@ -882,7 +956,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <select
                     value={audio.selectedInputId}
                     onChange={(e) => onUpdateAudio({ selectedInputId: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[13px]"
+                    className={`w-full px-3 py-2 rounded-xl border text-[13px] ${th.input}`}
                   >
                     {audio.inputDevices.map((d) => (
                       <option key={d.id} value={d.id}>
@@ -891,23 +965,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </select>
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t border-white/6">
+                <div className={`flex items-center justify-between pt-2 border-t ${th.border}`}>
                   <span className="text-[13px]">Показывать тексты песен (LRCLIB)</span>
-                  <Toggle checked={settings.lyricsEnabled} onChange={(v) => onUpdateSettings({ lyricsEnabled: v })} />
+                  <Toggle isLightTheme={isLightTheme} checked={settings.lyricsEnabled} onChange={(v) => onUpdateSettings({ lyricsEnabled: v })} />
                 </div>
               </div>
             )}
 
             {/* 9. LIVE EVENTS */}
             {section === 'live_events' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
+              <div className={`rounded-[18px] border divide-y ${th.card} ${th.divide}`}>
                 {LIVE_EVENT_LABELS.map((ev) => (
                   <div key={ev.id} className="p-3.5 flex items-center justify-between gap-4">
                     <div>
                       <div className="text-[13px] font-medium">{ev.label}</div>
-                      <div className="text-[11.5px] text-[#858EA3]">{ev.desc}</div>
+                      <div className={`text-[11.5px] ${th.muted}`}>{ev.desc}</div>
                     </div>
                     <Toggle
+                      isLightTheme={isLightTheme}
                       checked={settings.liveEvents[ev.id]}
                       onChange={(v) =>
                         onUpdateSettings({ liveEvents: { ...settings.liveEvents, [ev.id]: v } })
@@ -920,7 +995,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 10. CLIPBOARD */}
             {section === 'clipboard' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 space-y-3.5">
+              <div className={`rounded-[18px] border p-4 space-y-3.5 ${th.card}`}>
                 <div className="flex items-center justify-between">
                   <span className="text-[13px]">Лимит истории записей</span>
                   <input
@@ -929,7 +1004,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     max={1000}
                     value={settings.clipboardLimit}
                     onChange={(e) => onUpdateSettings({ clipboardLimit: Number(e.target.value) })}
-                    className="w-24 px-3 py-1.5 rounded-xl bg-[#0B0D12] border border-white/10 text-[13px] tabular-nums"
+                    className={`w-24 px-3 py-1.5 rounded-xl border text-[13px] tabular-nums ${th.input}`}
                   />
                 </div>
                 <div className="flex items-center justify-between">
@@ -940,21 +1015,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     max={365}
                     value={settings.clipboardRetentionDays}
                     onChange={(e) => onUpdateSettings({ clipboardRetentionDays: Number(e.target.value) })}
-                    className="w-24 px-3 py-1.5 rounded-xl bg-[#0B0D12] border border-white/10 text-[13px] tabular-nums"
+                    className={`w-24 px-3 py-1.5 rounded-xl border text-[13px] tabular-nums ${th.input}`}
                   />
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[13px]">Автовставка при клике по записи</span>
                   <Toggle
+                    isLightTheme={isLightTheme}
                     checked={settings.clipboardAutoPaste}
                     onChange={(v) => onUpdateSettings({ clipboardAutoPaste: v })}
                   />
                 </div>
-                <div className="pt-2 border-t border-white/6 space-y-2">
-                  <div className="text-[12.5px] text-[#858EA3]">Игнорируемые программы (менеджеры паролей)</div>
+                <div className={`pt-2 border-t space-y-2 ${th.border}`}>
+                  <div className={`text-[12.5px] ${th.muted}`}>Игнорируемые программы (менеджеры паролей)</div>
                   <div className="flex flex-wrap gap-1.5">
                     {settings.clipboardIgnoredApps.map((app) => (
-                      <span key={app} className="px-2.5 py-1 rounded-full bg-[#0B0D12] text-[11.5px] inline-flex items-center gap-1.5">
+                      <span key={app} className={`px-2.5 py-1 rounded-full text-[11.5px] inline-flex items-center gap-1.5 ${th.pillTag}`}>
                         {app}
                         <button
                           type="button"
@@ -963,7 +1039,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               clipboardIgnoredApps: settings.clipboardIgnoredApps.filter((a) => a !== app),
                             })
                           }
-                          className="text-[#858EA3] hover:text-[#EF4444] cursor-pointer"
+                          className={`${th.muted} hover:text-[#EF4444] cursor-pointer`}
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -985,9 +1061,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={ignoredAppInput}
                       onChange={(e) => setIgnoredAppInput(e.target.value)}
                       placeholder="Например: keepass.exe"
-                      className="flex-1 px-3 py-1.5 rounded-xl bg-[#0B0D12] border border-white/10 text-[12px]"
+                      className={`flex-1 px-3 py-1.5 rounded-xl border text-[12px] ${th.input}`}
                     />
-                    <button type="submit" className="px-3 py-1.5 rounded-xl bg-[#232836] text-[12px] cursor-pointer">
+                    <button type="submit" className={`px-3 py-1.5 rounded-xl text-[12px] cursor-pointer ${th.btnSecondary}`}>
                       Добавить
                     </button>
                   </form>
@@ -997,7 +1073,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 11. MODULES */}
             {section === 'modules' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 divide-y divide-white/6">
+              <div className={`rounded-[18px] border divide-y ${th.card} ${th.divide}`}>
                 {(['home', 'clipboard', 'shelf', 'text', 'chat', 'note', 'weather', 'controls'] as IslandTabId[]).map(
                   (tabId) => {
                     const enabled = settings.enabledTabs.includes(tabId);
@@ -1016,7 +1092,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
                                   onUpdateSettings({ enabledTabs: next });
                                 }}
-                                className="p-1 text-[#858EA3] hover:text-[#F2F5FB] disabled:opacity-30 cursor-pointer"
+                                className={`p-1 disabled:opacity-30 cursor-pointer ${th.navIdle}`}
                               >
                                 <ArrowUp className="w-3.5 h-3.5" />
                               </button>
@@ -1028,13 +1104,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
                                   onUpdateSettings({ enabledTabs: next });
                                 }}
-                                className="p-1 text-[#858EA3] hover:text-[#F2F5FB] disabled:opacity-30 cursor-pointer"
+                                className={`p-1 disabled:opacity-30 cursor-pointer ${th.navIdle}`}
                               >
                                 <ArrowDown className="w-3.5 h-3.5" />
                               </button>
                             </>
                           )}
                           <Toggle
+                            isLightTheme={isLightTheme}
                             checked={enabled}
                             onChange={(v) => {
                               if (tabId === 'home') return;
@@ -1054,11 +1131,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 12. UPDATES */}
             {section === 'updates' && (
-              <div className="rounded-[18px] bg-[#141720] border border-white/6 p-4 space-y-3">
+              <div className={`rounded-[18px] border p-4 space-y-3 ${th.card}`}>
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[13.5px] font-semibold">Текущая версия: 1.2.14</div>
-                    <div className="text-[12px] text-[#858EA3]">Источник релизов GitHub</div>
+                    <div className={`text-[12px] ${th.muted}`}>Источник релизов GitHub</div>
                   </div>
                   <button
                     type="button"
@@ -1068,7 +1145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setCheckingUpdate(false);
                       setUpdateResult(res);
                     }}
-                    className="px-4 py-2 rounded-xl bg-[#6E87FF] text-[#08090C] text-[12.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-[#6E87FF] text-white text-[12.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
                   >
                     {checkingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                     {t.settings.checkUpdates}
@@ -1079,15 +1156,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={settings.githubRepo}
                   onChange={(e) => onUpdateSettings({ githubRepo: e.target.value })}
                   placeholder="owner/repo"
-                  className="w-full px-3 py-2 rounded-xl bg-[#0B0D12] border border-white/10 text-[12.5px] font-mono"
+                  className={`w-full px-3 py-2 rounded-xl border text-[12.5px] font-mono ${th.input}`}
                 />
 
                 {updateResult && (
-                  <div className="p-3 rounded-xl bg-[#0B0D12] border border-white/8 text-[12.5px] space-y-1.5">
+                  <div className={`p-3 rounded-xl border text-[12.5px] space-y-1.5 ${th.input}`}>
                     {updateResult.latestTag ? (
                       <>
                         <div className="flex items-center justify-between">
-                          <span className="font-semibold text-[#4ADE80] inline-flex items-center gap-1.5">
+                          <span className="font-semibold text-[#16A34A] inline-flex items-center gap-1.5">
                             <Check className="w-4 h-4" />
                             Последний релиз: {updateResult.latestTag}
                           </span>
@@ -1103,7 +1180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )}
                         </div>
                         {updateResult.body && (
-                          <div className="text-[#858EA3] text-[11.5px] line-clamp-4 whitespace-pre-wrap">
+                          <div className={`text-[11.5px] line-clamp-4 whitespace-pre-wrap ${th.muted}`}>
                             {updateResult.body}
                           </div>
                         )}

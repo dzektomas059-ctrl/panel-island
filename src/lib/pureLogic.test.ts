@@ -23,7 +23,11 @@ import {
   applyControlsOptimisticPatch,
   applyAudioSessionPatch,
   formatUptimeLabel,
+  projectMediaPosition,
+  filterInstalledApps,
+  inferShortcutIconKey,
 } from './pureLogic';
+import { resolveLocale } from '../i18n/translations';
 import type { AudioState, IslandSettings, SystemControlsState } from '../types/island';
 
 test('switchKeyboardLayout converts QWERTY mistyped Russian and back', () => {
@@ -318,6 +322,56 @@ test('applyAudioSessionPatch updates matching PID volume clamped to 0..100 and f
 
   assert.equal(formatUptimeLabel(5430), '1ч 30м');
   assert.equal(formatUptimeLabel(420), '7м');
+});
+
+test('resolveLocale respects explicit language and falls back to Windows OS locale in system mode', () => {
+  assert.equal(resolveLocale('en', 'ru-RU'), 'en');
+  assert.equal(resolveLocale('ru', 'en-US'), 'ru');
+  assert.equal(resolveLocale('system', 'en-US'), 'en');
+  assert.equal(resolveLocale('system', 'ru-RU'), 'ru');
+});
+
+test('projectMediaPosition advances while playing, clamps to duration, and stays put when paused', () => {
+  assert.equal(
+    projectMediaPosition({ isPlaying: true, positionSec: 86, durationSec: 149 }, 4.5),
+    90.5
+  );
+  assert.equal(
+    projectMediaPosition({ isPlaying: true, positionSec: 145, durationSec: 149 }, 10),
+    149
+  );
+  assert.equal(
+    projectMediaPosition({ isPlaying: false, positionSec: 86, durationSec: 149 }, 12),
+    86
+  );
+  assert.equal(
+    projectMediaPosition({ isPlaying: true, positionSec: 15, durationSec: 0 }, 5),
+    20
+  );
+});
+
+test('filterInstalledApps prioritizes prefix matches and searches name and target', () => {
+  const apps = [
+    { id: '1', name: 'Telegram Desktop', target: 'C:\\Telegram.exe', kind: 'app' as const, source: 'start_menu' as const },
+    { id: '2', name: 'Brave', target: 'C:\\Program Files\\Brave\\brave.exe', kind: 'app' as const, source: 'desktop' as const },
+    { id: '3', name: 'Visual Studio Code', target: 'C:\\VSCode\\Code.exe', kind: 'app' as const, source: 'start_menu' as const },
+    { id: '4', name: 'CodeBlocks', target: 'C:\\CB\\cb.exe', kind: 'app' as const, source: 'registry' as const },
+  ];
+  assert.equal(filterInstalledApps(apps, '').length, 4);
+  const codeResults = filterInstalledApps(apps, 'code');
+  assert.deepEqual(
+    codeResults.map((a) => a.name),
+    ['CodeBlocks', 'Visual Studio Code']
+  );
+  assert.equal(filterInstalledApps(apps, 'brave')[0].name, 'Brave');
+});
+
+test('inferShortcutIconKey selects matching icons for apps, folders, and URLs', () => {
+  assert.equal(inferShortcutIconKey('Projects', 'C:\\Projects', 'folder'), 'folder');
+  assert.equal(inferShortcutIconKey('Google', 'https://google.com', 'url'), 'url');
+  assert.equal(inferShortcutIconKey('Windows Terminal', 'wt.exe', 'app'), 'terminal');
+  assert.equal(inferShortcutIconKey('VS Code', 'C:\\Code.exe', 'app'), 'code');
+  assert.equal(inferShortcutIconKey('LuminaGlass', 'C:\\LuminaGlass.exe', 'app'), 'app');
 });
 
 

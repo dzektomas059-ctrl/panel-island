@@ -24,6 +24,28 @@ pub struct WindowsSystemMetrics {
     pub hostname: String,
 }
 
+impl Default for WindowsSystemMetrics {
+    fn default() -> Self {
+        Self {
+            cpu_pct: 0,
+            ram_pct: 0,
+            ram_used_gb: 0.0,
+            ram_total_gb: 0.0,
+            gpu_pct: 0,
+            net_down_mbps: 0.0,
+            net_up_kbps: 0.0,
+            battery_pct: 100,
+            battery_status: "ac".to_string(),
+            battery_remaining_min: None,
+            headphone_name: None,
+            headphone_pct: None,
+            mic_in_use: false,
+            cam_in_use: false,
+            hostname: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhysicalMonitorInfo {
@@ -73,15 +95,57 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(windows)]
 fn run_hidden_cmd(program: &str, args: &[&str]) -> Result<String, String> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new(program)
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new(program)
         .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    if output.status.success() {
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!("Таймаут команды {program}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+            Err(e) => break Err(e.to_string()),
+        }
+    }?;
+
+    let stdout_bytes = out_handle.join().unwrap_or_default();
+    let stderr_bytes = err_handle.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).to_string();
+    if status.success() {
         Ok(stdout)
     } else if !stdout.trim().is_empty() {
         Err(stdout.trim().to_string())
@@ -160,6 +224,8 @@ struct CachedBtDevices {
 
 #[cfg(windows)]
 static BT_DEVICES_CACHE: OnceLock<Mutex<Option<CachedBtDevices>>> = OnceLock::new();
+#[cfg(windows)]
+static BT_REFRESHING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 fn bt_cache_cell() -> &'static Mutex<Option<CachedBtDevices>> {
@@ -167,25 +233,53 @@ fn bt_cache_cell() -> &'static Mutex<Option<CachedBtDevices>> {
 }
 
 #[cfg(windows)]
+fn spawn_bluetooth_cache_refresh() {
+    if BT_REFRESHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let fresh = query_bluetooth_devices_ps();
+        if let Ok(mut guard) = bt_cache_cell().lock() {
+            *guard = Some(CachedBtDevices {
+                ts: std::time::Instant::now(),
+                devices: fresh,
+            });
+        }
+        BT_REFRESHING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[cfg(windows)]
 fn get_cached_bluetooth_devices(force_refresh: bool) -> Vec<BluetoothDeviceInfo> {
     let cell = bt_cache_cell();
-    if !force_refresh {
-        if let Ok(guard) = cell.lock() {
-            if let Some(ref c) = *guard {
-                if c.ts.elapsed() < std::time::Duration::from_secs(12) {
-                    return c.devices.clone();
-                }
-            }
+    if force_refresh {
+        let fresh = query_bluetooth_devices_ps();
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some(CachedBtDevices {
+                ts: std::time::Instant::now(),
+                devices: fresh.clone(),
+            });
         }
+        return fresh;
     }
-    let fresh = query_bluetooth_devices_ps();
-    if let Ok(mut guard) = cell.lock() {
-        *guard = Some(CachedBtDevices {
-            ts: std::time::Instant::now(),
-            devices: fresh.clone(),
-        });
+
+    let (cached_list, needs_refresh) = if let Ok(guard) = cell.lock() {
+        if let Some(ref c) = *guard {
+            (
+                c.devices.clone(),
+                c.ts.elapsed() >= std::time::Duration::from_secs(30),
+            )
+        } else {
+            (Vec::new(), true)
+        }
+    } else {
+        (Vec::new(), false)
+    };
+
+    if needs_refresh {
+        spawn_bluetooth_cache_refresh();
     }
-    fresh
+    cached_list
 }
 
 #[cfg(windows)]

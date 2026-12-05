@@ -1,6 +1,7 @@
 import type {
   ActiveDownloadState,
   AudioState,
+  InstalledAppItem,
   IslandSettings,
   LivePillStateId,
   MediaTrackState,
@@ -494,4 +495,50 @@ export function formatUptimeLabel(uptimeSec: number): string {
   return `${mins}м`;
 }
 
+export function projectMediaPosition(
+  track: Pick<MediaTrackState, 'isPlaying' | 'positionSec' | 'durationSec'>,
+  elapsedSec: number
+): number {
+  const base = Math.max(0, Number.isFinite(track.positionSec) ? track.positionSec : 0);
+  const dur = Math.max(0, Number.isFinite(track.durationSec) ? track.durationSec : 0);
+  const dt = track.isPlaying && Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+  const projected = base + dt;
+  return dur > 0 ? Math.min(dur, projected) : projected;
+}
+
+export function filterInstalledApps(apps: InstalledAppItem[], query: string): InstalledAppItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return apps;
+  const prefixMatches: InstalledAppItem[] = [];
+  const otherMatches: InstalledAppItem[] = [];
+  for (const app of apps) {
+    const nameL = app.name.toLowerCase();
+    const targetL = app.target.toLowerCase();
+    if (nameL.startsWith(q)) {
+      prefixMatches.push(app);
+    } else if (nameL.includes(q) || targetL.includes(q)) {
+      otherMatches.push(app);
+    }
+  }
+  return [...prefixMatches, ...otherMatches];
+}
+
+export function inferShortcutIconKey(
+  name: string,
+  target: string,
+  kind: 'app' | 'folder' | 'url'
+): string {
+  if (kind === 'folder') return 'folder';
+  if (kind === 'url') return 'url';
+  const hay = `${name} ${target}`.toLowerCase();
+  if (/(terminal|powershell|cmd|wt\.exe|bash|команд)/.test(hay)) return 'terminal';
+  if (/(code|vscode|idea|studio|pycharm|sublime|notepad\+\+|git)/.test(hay)) return 'code';
+  if (/(notepad|блокнот|word|docs|obsidian|notion)/.test(hay)) return 'notepad';
+  if (/(taskmgr|диспетчер|monitor|afterburner|hwinfo)/.test(hay)) return 'monitor';
+  if (/(zoom|discord|telegram|slack|teams|skype|meet)/.test(hay)) return 'zoom';
+  if (/(rdp|mstsc|anydesk|teamviewer|parsec)/.test(hay)) return 'rdp';
+  if (/(folder|explorer|проводник)/.test(hay)) return 'folder';
+  if (/(chrome|brave|firefox|edge|opera|yandex|browser)/.test(hay)) return 'url';
+  return 'app';
+}
 

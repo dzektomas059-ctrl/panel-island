@@ -7,6 +7,21 @@ use tauri::{AppHandle, Emitter};
 static WEATHER_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (i64, Value)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static INSTALLED_APPS_CACHE: std::sync::LazyLock<
+    Mutex<Option<(std::time::Instant, Vec<InstalledAppInfo>)>>,
+> = std::sync::LazyLock::new(|| Mutex::new(None));
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    pub kind: String,
+    pub source: String,
+    pub icon_url: Option<String>,
+}
+
 pub fn save_keyring_secret(scope: &str, api_key: &str) -> Result<(), String> {
     let entry = keyring::Entry::new("IslandDesktop", scope).map_err(|e| e.to_string())?;
     entry.set_password(api_key).map_err(|e| e.to_string())
@@ -24,18 +39,702 @@ pub fn delete_keyring_secret(scope: &str) -> Result<(), String> {
 }
 
 pub fn launch_windows_target(target: &str) -> Result<(), String> {
+    let cleaned = target.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return Err("Пустой путь для запуска".into());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op_w: Vec<u16> = "open\0".encode_utf16().collect();
+        let file_w: Vec<u16> = format!("{cleaned}\0").encode_utf16().collect();
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(op_w.as_ptr()),
+                PCWSTR(file_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) > 32 {
+            return Ok(());
+        }
+
         std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
+            .args(["/C", "start", "", cleaned])
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(not(windows))]
-    let _ = target;
+    let _ = cleaned;
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn extract_icon_data_url(path: &str) -> Option<String> {
+    use base64::Engine;
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS,
+    };
+    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+
+    let trimmed = path.trim().trim_matches('"').trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("shell:")
+    {
+        return None;
+    }
+    let clean_path = trimmed
+        .split_once(',')
+        .map(|(p, _)| p.trim().trim_matches('"'))
+        .unwrap_or(trimmed);
+    if !std::path::Path::new(clean_path).exists() {
+        return None;
+    }
+
+    let wide: Vec<u16> = format!("{clean_path}\0").encode_utf16().collect();
+    unsafe {
+        let mut shfi = SHFILEINFOW::default();
+        let res = SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if res == 0 || shfi.hIcon.0.is_null() {
+            return None;
+        }
+
+        let mut ii = ICONINFO::default();
+        let ok_info = GetIconInfo(shfi.hIcon, &mut ii).is_ok();
+        let mut out_data_url = None;
+
+        if ok_info && !ii.hbmColor.0.is_null() {
+            let hdc_screen = GetDC(None);
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let queried = GetDIBits(
+                hdc_screen,
+                ii.hbmColor,
+                0,
+                0,
+                None,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            let w = bmi.bmiHeader.biWidth.clamp(0, 256);
+            let h = bmi.bmiHeader.biHeight.abs().clamp(0, 256);
+            if queried != 0 && w >= 8 && h >= 8 {
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB.0;
+                bmi.bmiHeader.biSizeImage = 0;
+
+                let mut pixels = vec![0u8; (w * h * 4) as usize];
+                let got = GetDIBits(
+                    hdc_screen,
+                    ii.hbmColor,
+                    0,
+                    h as u32,
+                    Some(pixels.as_mut_ptr() as *mut _),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                if got != 0 {
+                    for chunk in pixels.chunks_exact_mut(4) {
+                        chunk.swap(0, 2);
+                    }
+                    let all_zero_alpha = pixels.chunks_exact(4).all(|c| c[3] == 0);
+                    if all_zero_alpha {
+                        let mut applied_mask = false;
+                        if !ii.hbmMask.0.is_null() {
+                            let mut mask_bmi = BITMAPINFO {
+                                bmiHeader: BITMAPINFOHEADER {
+                                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                                    biWidth: w,
+                                    biHeight: -h,
+                                    biPlanes: 1,
+                                    biBitCount: 32,
+                                    biCompression: BI_RGB.0,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            };
+                            let mut mask_px = vec![0u8; (w * h * 4) as usize];
+                            if GetDIBits(
+                                hdc_screen,
+                                ii.hbmMask,
+                                0,
+                                h as u32,
+                                Some(mask_px.as_mut_ptr() as *mut _),
+                                &mut mask_bmi,
+                                DIB_RGB_COLORS,
+                            ) != 0
+                            {
+                                for (px, mk) in
+                                    pixels.chunks_exact_mut(4).zip(mask_px.chunks_exact(4))
+                                {
+                                    px[3] = if mk[0] == 0 { 255 } else { 0 };
+                                }
+                                applied_mask = true;
+                            }
+                        }
+                        if !applied_mask {
+                            for px in pixels.chunks_exact_mut(4) {
+                                if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                                    px[3] = 255;
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(rgba_img) = image::RgbaImage::from_raw(w as u32, h as u32, pixels) {
+                        let final_img = if w != 32 || h != 32 {
+                            image::imageops::resize(
+                                &rgba_img,
+                                32,
+                                32,
+                                image::imageops::FilterType::Triangle,
+                            )
+                        } else {
+                            rgba_img
+                        };
+                        let mut png_bytes = Vec::with_capacity(1024);
+                        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+                        use image::ImageEncoder;
+                        let enc = PngEncoder::new_with_quality(
+                            &mut png_bytes,
+                            CompressionType::Fast,
+                            FilterType::NoFilter,
+                        );
+                        if enc
+                            .write_image(
+                                final_img.as_raw(),
+                                32,
+                                32,
+                                image::ExtendedColorType::Rgba8,
+                            )
+                            .is_ok()
+                        {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+                            out_data_url = Some(format!("data:image/png;base64,{b64}"));
+                        }
+                    }
+                }
+            }
+            ReleaseDC(None, hdc_screen);
+        }
+
+        if ok_info {
+            if !ii.hbmColor.0.is_null() {
+                let _ = DeleteObject(ii.hbmColor.into());
+            }
+            if !ii.hbmMask.0.is_null() {
+                let _ = DeleteObject(ii.hbmMask.into());
+            }
+        }
+        let _ = DestroyIcon(shfi.hIcon);
+        out_data_url
+    }
+}
+
+#[cfg(not(windows))]
+pub fn extract_icon_data_url(_path: &str) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn is_noise_shortcut_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    const NOISE: &[&str] = &[
+        "uninstall",
+        "удалить",
+        "удаление",
+        "деинсталл",
+        "readme",
+        "manual",
+        "documentation",
+        "справка",
+        "помощь",
+        "help",
+        "website",
+        "веб-сайт",
+        "release notes",
+        "changelog",
+        "license",
+        "лицензия",
+        "unins000",
+    ];
+    NOISE.iter().any(|kw| lower.contains(kw))
+}
+
+#[cfg(windows)]
+fn walk_shortcut_dir(
+    dir: &std::path::Path,
+    depth: usize,
+    source: &str,
+    out: &mut Vec<(String, String, String, Option<String>)>,
+) {
+    if depth == 0 || !dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_shortcut_dir(&path, depth - 1, source, out);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext != "lnk" && ext != "exe" && ext != "url" {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let name = stem.trim().to_string();
+        if is_noise_shortcut_name(&name) {
+            continue;
+        }
+        let target = path.to_string_lossy().to_string();
+        let icon_hint = if ext == "url" { None } else { Some(target.clone()) };
+        out.push((name, target, source.to_string(), icon_hint));
+    }
+}
+
+#[cfg(windows)]
+fn read_reg_string_value(
+    hkey: windows::Win32::System::Registry::HKEY,
+    val_name: Option<&str>,
+) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegQueryValueExW, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
+
+    let wide_name: Option<Vec<u16>> = val_name.map(|s| format!("{s}\0").encode_utf16().collect());
+    let pcw_name = wide_name
+        .as_ref()
+        .map(|v| PCWSTR(v.as_ptr()))
+        .unwrap_or_else(PCWSTR::null);
+
+    let mut val_type = REG_VALUE_TYPE(0);
+    let mut byte_len: u32 = 0;
+    let res = unsafe {
+        RegQueryValueExW(
+            hkey,
+            pcw_name,
+            None,
+            Some(&mut val_type),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if res != ERROR_SUCCESS || byte_len == 0 || byte_len > 4096 {
+        return None;
+    }
+    if val_type != REG_SZ && val_type != REG_EXPAND_SZ {
+        return None;
+    }
+    let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+    let res2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            pcw_name,
+            None,
+            Some(&mut val_type),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut byte_len),
+        )
+    };
+    if res2 != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let raw = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+#[cfg(windows)]
+fn collect_registry_apps(out: &mut Vec<(String, String, String, Option<String>)>) {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
+    };
+
+    // 1. App Paths
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\0"
+            .encode_utf16()
+            .collect();
+        let mut hkey = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, PCWSTR(sub.as_ptr()), Some(0), KEY_READ, &mut hkey) }
+            != ERROR_SUCCESS
+        {
+            continue;
+        }
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 260];
+            let mut name_len = name_buf.len() as u32;
+            if unsafe {
+                RegEnumKeyExW(
+                    hkey,
+                    idx,
+                    Some(PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            } != ERROR_SUCCESS
+            {
+                break;
+            }
+            idx += 1;
+            let key_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let mut subkey = HKEY::default();
+            if unsafe {
+                RegOpenKeyExW(
+                    hkey,
+                    PCWSTR(name_buf.as_ptr()),
+                    Some(0),
+                    KEY_READ,
+                    &mut subkey,
+                )
+            } == ERROR_SUCCESS
+            {
+                if let Some(exe_raw) = read_reg_string_value(subkey, None) {
+                    let exe_clean = exe_raw.trim_matches('"').trim().to_string();
+                    if exe_clean.to_ascii_lowercase().ends_with(".exe")
+                        && std::path::Path::new(&exe_clean).exists()
+                    {
+                        let disp = key_name
+                            .strip_suffix(".exe")
+                            .or_else(|| key_name.strip_suffix(".EXE"))
+                            .unwrap_or(&key_name)
+                            .trim()
+                            .to_string();
+                        if !is_noise_shortcut_name(&disp) {
+                            out.push((disp, exe_clean.clone(), "registry".into(), Some(exe_clean)));
+                        }
+                    }
+                }
+                let _ = unsafe { RegCloseKey(subkey) };
+            }
+        }
+        let _ = unsafe { RegCloseKey(hkey) };
+    }
+
+    // 2. Uninstall entries with DisplayIcon pointing to an .exe
+    let uninstall_roots = [
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\0",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\0",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\0",
+        ),
+    ];
+    for (root, sub_str) in uninstall_roots {
+        let sub: Vec<u16> = sub_str.encode_utf16().collect();
+        let mut hkey = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, PCWSTR(sub.as_ptr()), Some(0), KEY_READ, &mut hkey) }
+            != ERROR_SUCCESS
+        {
+            continue;
+        }
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 260];
+            let mut name_len = name_buf.len() as u32;
+            if unsafe {
+                RegEnumKeyExW(
+                    hkey,
+                    idx,
+                    Some(PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            } != ERROR_SUCCESS
+            {
+                break;
+            }
+            idx += 1;
+            let mut subkey = HKEY::default();
+            if unsafe {
+                RegOpenKeyExW(
+                    hkey,
+                    PCWSTR(name_buf.as_ptr()),
+                    Some(0),
+                    KEY_READ,
+                    &mut subkey,
+                )
+            } == ERROR_SUCCESS
+            {
+                let sys_comp_w: Vec<u16> = "SystemComponent\0".encode_utf16().collect();
+                let mut sys_val: u32 = 0;
+                let mut sys_len = std::mem::size_of::<u32>() as u32;
+                let mut reg_t = REG_DWORD;
+                let is_sys = unsafe {
+                    RegQueryValueExW(
+                        subkey,
+                        PCWSTR(sys_comp_w.as_ptr()),
+                        None,
+                        Some(&mut reg_t),
+                        Some(&mut sys_val as *mut u32 as *mut u8),
+                        Some(&mut sys_len),
+                    ) == ERROR_SUCCESS
+                        && sys_val == 1
+                };
+                if !is_sys {
+                    if let Some(disp_name) = read_reg_string_value(subkey, Some("DisplayName")) {
+                        let lower_disp = disp_name.to_lowercase();
+                        let skip_pkg = is_noise_shortcut_name(&disp_name)
+                            || lower_disp.contains("redistributable")
+                            || lower_disp.contains("update for ")
+                            || lower_disp.contains("hotfix")
+                            || lower_disp.contains("webview2")
+                            || lower_disp.contains("sdk");
+                        if !skip_pkg {
+                            if let Some(icon_raw) = read_reg_string_value(subkey, Some("DisplayIcon"))
+                            {
+                                let icon_path = icon_raw
+                                    .split(',')
+                                    .next()
+                                    .unwrap_or(&icon_raw)
+                                    .trim()
+                                    .trim_matches('"')
+                                    .to_string();
+                                let low_icon = icon_path.to_ascii_lowercase();
+                                if low_icon.ends_with(".exe")
+                                    && !low_icon.contains("unins")
+                                    && !low_icon.contains("setup")
+                                    && std::path::Path::new(&icon_path).exists()
+                                {
+                                    out.push((
+                                        disp_name,
+                                        icon_path.clone(),
+                                        "registry".into(),
+                                        Some(icon_path),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = unsafe { RegCloseKey(subkey) };
+            }
+        }
+        let _ = unsafe { RegCloseKey(hkey) };
+    }
+}
+
+#[cfg(windows)]
+fn collect_uwp_start_apps(out: &mut Vec<(String, String, String, Option<String>)>) {
+    use std::os::windows::process::CommandExt;
+    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
+    let Ok(output) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(0x0800_0000)
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Ok(parsed) = serde_json::from_str::<Value>(text.trim()) else {
+        return;
+    };
+    let items: Vec<Value> = match parsed {
+        Value::Array(arr) => arr,
+        obj @ Value::Object(_) => vec![obj],
+        _ => Vec::new(),
+    };
+    for item in items {
+        let Some(name) = item.get("Name").and_then(|v| v.as_str()).map(|s| s.trim()) else {
+            continue;
+        };
+        let Some(app_id) = item.get("AppID").and_then(|v| v.as_str()).map(|s| s.trim()) else {
+            continue;
+        };
+        if name.is_empty() || app_id.is_empty() || is_noise_shortcut_name(name) {
+            continue;
+        }
+        if app_id.contains('!') {
+            out.push((
+                name.to_string(),
+                format!("shell:AppsFolder\\{app_id}"),
+                "uwp".into(),
+                None,
+            ));
+        } else if app_id.to_ascii_lowercase().ends_with(".exe")
+            && std::path::Path::new(app_id).exists()
+        {
+            out.push((
+                name.to_string(),
+                app_id.to_string(),
+                "start_menu".into(),
+                Some(app_id.to_string()),
+            ));
+        }
+    }
+}
+
+pub fn list_installed_apps(force_refresh: bool) -> Vec<InstalledAppInfo> {
+    if !force_refresh {
+        if let Ok(guard) = INSTALLED_APPS_CACHE.lock() {
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < std::time::Duration::from_secs(120) {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    let apps = {
+        let mut raw: Vec<(String, String, String, Option<String>)> = Vec::new();
+
+        // 1. Desktop shortcuts
+        for env_key in ["USERPROFILE", "PUBLIC"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let p = std::path::PathBuf::from(base).join("Desktop");
+                walk_shortcut_dir(&p, 2, "desktop", &mut raw);
+            }
+        }
+
+        // 2. Start Menu Programs
+        if let Ok(pd) = std::env::var("ProgramData") {
+            let p = std::path::PathBuf::from(pd)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            walk_shortcut_dir(&p, 4, "start_menu", &mut raw);
+        }
+        if let Ok(ad) = std::env::var("APPDATA") {
+            let p = std::path::PathBuf::from(ad)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            walk_shortcut_dir(&p, 4, "start_menu", &mut raw);
+        }
+
+        // 3. Registry App Paths & Uninstall
+        collect_registry_apps(&mut raw);
+
+        // 4. UWP / Start Apps via Get-StartApps
+        collect_uwp_start_apps(&mut raw);
+
+        // 5. Essential built-in tools
+        let sys_dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let builtins = [
+            ("Блокнот", format!("{sys_dir}\\System32\\notepad.exe")),
+            ("Проводник", format!("{sys_dir}\\explorer.exe")),
+            ("Диспетчер задач", format!("{sys_dir}\\System32\\taskmgr.exe")),
+            ("Командная строка", format!("{sys_dir}\\System32\\cmd.exe")),
+        ];
+        for (name, exe) in builtins {
+            if std::path::Path::new(&exe).exists() {
+                raw.push((name.into(), exe.clone(), "system".into(), Some(exe)));
+            }
+        }
+
+        let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut deduped: Vec<(String, String, String, Option<String>)> = Vec::new();
+        for item in raw {
+            let name_key = item.0.trim().to_lowercase();
+            let target_key = item.1.trim().to_lowercase();
+            if name_key.is_empty()
+                || target_key.is_empty()
+                || seen_names.contains(&name_key)
+                || seen_targets.contains(&target_key)
+            {
+                continue;
+            }
+            seen_names.insert(name_key);
+            seen_targets.insert(target_key);
+            deduped.push(item);
+        }
+
+        deduped.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        deduped.truncate(320);
+
+        let result: Vec<InstalledAppInfo> = deduped
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (name, target, source, icon_hint))| {
+                let icon_url = icon_hint.as_deref().and_then(extract_icon_data_url);
+                InstalledAppInfo {
+                    id: format!("app-{idx}"),
+                    name,
+                    target,
+                    kind: "app".into(),
+                    source,
+                    icon_url,
+                }
+            })
+            .collect();
+
+        if let Ok(mut guard) = INSTALLED_APPS_CACHE.lock() {
+            *guard = Some((std::time::Instant::now(), result.clone()));
+        }
+        result
+    };
+
+    #[cfg(not(windows))]
+    let apps = Vec::new();
+
+    apps
 }
 
 pub fn url_encode(input: &str) -> String {

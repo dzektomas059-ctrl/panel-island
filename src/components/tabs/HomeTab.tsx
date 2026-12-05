@@ -29,9 +29,15 @@ import {
   Music2,
   Trash2,
   Sparkles,
+  AppWindow,
+  Check,
+  RefreshCw,
+  X,
+  Loader2,
 } from 'lucide-react';
 import type {
   AudioState,
+  InstalledAppItem,
   IslandSettings,
   LauncherShortcut,
   MediaTrackState,
@@ -39,6 +45,7 @@ import type {
 } from '../../types/island';
 import type { Translations } from '../../i18n/translations';
 import { bridge, isTauriRuntime } from '../../lib/bridge';
+import { filterInstalledApps, inferShortcutIconKey, projectMediaPosition } from '../../lib/pureLogic';
 
 interface HomeTabProps {
   settings: IslandSettings;
@@ -60,8 +67,8 @@ interface HomeTabProps {
   onToggleScreenRecord: () => void;
   screenRecording: boolean;
   onOpenCommandBar: () => void;
-  onAddShortcut: (sc: Omit<LauncherShortcut, 'id'>) => void;
-  onDeleteShortcut: (id: string) => void;
+  onAddShortcut: (sc: Omit<LauncherShortcut, 'id'>) => Promise<void> | void;
+  onDeleteShortcut: (id: string) => Promise<void> | void;
 }
 
 function makeCoverArtSvg(c1: string, c2: string): string {
@@ -99,30 +106,46 @@ const WEB_DEMO_TRACKS = [
   },
 ];
 
-function ShortcutIcon({ iconKey }: { iconKey: string }) {
+function ShortcutIcon({
+  iconKey,
+  iconUrl,
+  name,
+  className = 'w-6 h-6',
+}: {
+  iconKey: string;
+  iconUrl?: string;
+  name?: string;
+  className?: string;
+}) {
+  if (iconUrl) {
+    return <img src={iconUrl} alt={name || ''} className={`${className} rounded-[6px] object-contain`} />;
+  }
   switch (iconKey) {
     case 'folder':
-      return <Folder className="w-6 h-6 text-[#F5A623]" />;
+      return <Folder className={`${className} text-[#F5A623]`} />;
     case 'notepad':
-      return <FileText className="w-6 h-6 text-[#60A5FA]" />;
+      return <FileText className={`${className} text-[#60A5FA]`} />;
     case 'terminal':
-      return <Terminal className="w-6 h-6 text-[#3B82F6]" />;
+      return <Terminal className={`${className} text-[#3B82F6]`} />;
     case 'monitor':
-      return <Activity className="w-6 h-6 text-[#38BDF8]" />;
+      return <Activity className={`${className} text-[#38BDF8]`} />;
     case 'zoom':
-      return <ZoomIn className="w-6 h-6 text-[#22D3EE]" />;
+      return <ZoomIn className={`${className} text-[#22D3EE]`} />;
     case 'code':
-      return <Code2 className="w-6 h-6 text-[#6E87FF]" />;
+      return <Code2 className={`${className} text-[#6E87FF]`} />;
     case 'rdp':
-      return <MonitorSmartphone className="w-6 h-6 text-[#34D399]" />;
+      return <MonitorSmartphone className={`${className} text-[#34D399]`} />;
+    case 'url':
+      return <Globe className={`${className} text-[#A5B4FC]`} />;
     default:
-      return <Globe className="w-6 h-6 text-[#A5B4FC]" />;
+      return <AppWindow className={`${className} text-[#A5B4FC]`} />;
   }
 }
 
 function formatTime(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
+  const safe = Math.max(0, Number.isFinite(sec) ? Math.floor(sec) : 0);
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
@@ -154,36 +177,116 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const [showLyrics, setShowLyrics] = useState(false);
   const [lyricsText, setLyricsText] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [pickerTab, setPickerTab] = useState<'installed' | 'manual'>('installed');
+  const [installedApps, setInstalledApps] = useState<InstalledAppItem[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appQuery, setAppQuery] = useState('');
   const [newName, setNewName] = useState('');
   const [newTarget, setNewTarget] = useState('');
   const [newKind, setNewKind] = useState<'app' | 'folder' | 'url'>('app');
+
+  const [livePos, setLivePos] = useState<number>(() => media.positionSec);
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const scrubPosRef = useRef<number | null>(null);
+  const isDraggingRef = useRef(false);
+  const seekDebounceRef = useRef<number | null>(null);
+  const anchorRef = useRef({
+    positionSec: media.positionSec,
+    anchoredAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  });
 
   const mediaRef = useRef(media);
   mediaRef.current = media;
   const onMediaUpdateRef = useRef(onMediaUpdate);
   onMediaUpdateRef.current = onMediaUpdate;
 
-  // Reset lyrics whenever the active track changes
+  // Reset lyrics & scrub state whenever the active track changes
   useEffect(() => {
     setLyricsText(null);
     setShowLyrics(false);
+    setScrubPos(null);
+    scrubPosRef.current = null;
+    isDraggingRef.current = false;
   }, [media.id, media.title]);
 
-  // Progress timer without recreating interval every second on positionSec changes
+  // Anchor smooth local interpolation to every authoritative SMTC/track position snapshot
   useEffect(() => {
-    if (!media.isPlaying || media.durationSec <= 0) return;
+    anchorRef.current = {
+      positionSec: media.positionSec,
+      anchoredAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    };
+    if (!isDraggingRef.current && scrubPos === null) {
+      setLivePos(projectMediaPosition(media, 0));
+    }
+  }, [media.id, media.title, media.positionSec, media.isPlaying, media.durationSec, scrubPos]);
+
+  // Smooth local display timer (never mutates parent SMTC state in Tauri so polls stay authoritative)
+  useEffect(() => {
+    if (!media.isPlaying) return;
 
     const id = window.setInterval(() => {
+      if (isDraggingRef.current) return;
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const elapsed = Math.max(0, (nowMs - anchorRef.current.anchoredAtMs) / 1000);
       const cur = mediaRef.current;
-      if (!cur.isPlaying || cur.durationSec <= 0) return;
-      onMediaUpdateRef.current({
-        ...cur,
-        positionSec: cur.positionSec + 1 >= cur.durationSec ? 0 : cur.positionSec + 1,
-      });
-    }, 1000);
+      const projected = projectMediaPosition(
+        {
+          isPlaying: cur.isPlaying,
+          positionSec: anchorRef.current.positionSec,
+          durationSec: cur.durationSec,
+        },
+        elapsed
+      );
+      setLivePos(projected);
+
+      if (!isTauriRuntime() && cur.durationSec > 0 && projected >= cur.durationSec) {
+        anchorRef.current = { positionSec: 0, anchoredAtMs: nowMs };
+        setLivePos(0);
+        onMediaUpdateRef.current({ ...cur, positionSec: 0 });
+      }
+    }, 250);
 
     return () => window.clearInterval(id);
-  }, [media.isPlaying, media.durationSec]);
+  }, [media.isPlaying, media.id, media.title]);
+
+  const commitSeek = (pos: number) => {
+    const cur = mediaRef.current;
+    const clamped =
+      cur.durationSec > 0 ? Math.max(0, Math.min(cur.durationSec, pos)) : Math.max(0, pos);
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    anchorRef.current = { positionSec: clamped, anchoredAtMs: nowMs };
+    setLivePos(clamped);
+    setScrubPos(null);
+    scrubPosRef.current = null;
+    isDraggingRef.current = false;
+    onMediaUpdateRef.current({ ...cur, positionSec: clamped });
+    bridge
+      .mediaCommand('seek', clamped)
+      .then(() => {
+        window.setTimeout(() => onRefreshMedia?.(), 180);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    const handleWindowPointerUp = () => {
+      if (!isDraggingRef.current) return;
+      const target = scrubPosRef.current;
+      isDraggingRef.current = false;
+      if (target !== null) {
+        commitSeek(target);
+      } else {
+        setScrubPos(null);
+      }
+    };
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      if (seekDebounceRef.current !== null) {
+        window.clearTimeout(seekDebounceRef.current);
+      }
+    };
+  }, []);
 
   const togglePlayback = () => {
     bridge
@@ -226,6 +329,29 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     }
   };
 
+  const loadInstalledApps = async (forceRefresh = false) => {
+    setAppsLoading(true);
+    try {
+      const list = await bridge.listInstalledApps(forceRefresh);
+      setInstalledApps(Array.isArray(list) ? list : []);
+    } catch {
+      setInstalledApps([]);
+    } finally {
+      setAppsLoading(false);
+    }
+  };
+
+  const openAppPicker = () => {
+    setShowAddModal(true);
+    setPickerTab('installed');
+    setAppQuery('');
+    if (installedApps.length === 0) {
+      loadInstalledApps(false);
+    }
+  };
+
+  const filteredApps = filterInstalledApps(installedApps, appQuery);
+
   const cardSurface = isLightTheme
     ? 'bg-[#ECEEF4] border border-black/8'
     : 'bg-[#12151C] border border-[rgba(200,220,255,0.06)]';
@@ -234,20 +360,24 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     : 'bg-[#12151C] hover:bg-[#1C202B] border border-[rgba(200,220,255,0.06)] text-[#F2F5FB]';
 
   const activeDevice = audio.devices.find((d) => d.id === audio.activeDeviceId) || audio.devices[0];
-  const progressPct = media.durationSec > 0 ? Math.min(100, (media.positionSec / media.durationSec) * 100) : 0;
+  const displayPos = scrubPos ?? livePos;
+  const progressPct = media.durationSec > 0 ? Math.min(100, (displayPos / media.durationSec) * 100) : 0;
 
   return (
-    <div className="px-5 pb-4 space-y-2.5 h-full overflow-y-auto island-scroll select-none">
+    <div className="relative h-full">
+      <div className="px-5 pb-4 space-y-2.5 h-full overflow-y-auto island-scroll select-none">
       <div className="grid grid-cols-[1.52fr_1fr] gap-3">
         {/* Left column: Player + Volume bar */}
         <div className="space-y-2.5 min-w-0">
           {settings.homeShowPlayer && (
             <div className={`${cardSurface} rounded-[20px] p-3.5 relative overflow-hidden`}>
-              {/* Ambient blur behind cover */}
+              {/* Ambient glow behind cover */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 w-[260px] h-[140px] rounded-full blur-[48px] opacity-40"
-                style={{ backgroundColor: media.accentColor || '#E11D64' }}
+                className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[380px] h-[252px] opacity-40"
+                style={{
+                  background: `radial-gradient(ellipse at center, ${media.accentColor || '#E11D64'} 0%, transparent 70%)`,
+                }}
               />
 
               {/* Source & Lyrics row */}
@@ -322,15 +452,44 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   type="range"
                   min={0}
                   max={media.durationSec || 100}
-                  value={media.positionSec}
+                  step={0.5}
+                  value={Math.min(displayPos, media.durationSec || 100)}
                   aria-label="Track progress"
+                  onPointerDown={() => {
+                    isDraggingRef.current = true;
+                    if (seekDebounceRef.current !== null) {
+                      window.clearTimeout(seekDebounceRef.current);
+                      seekDebounceRef.current = null;
+                    }
+                  }}
                   onChange={(e) => {
                     const pos = Number(e.target.value);
-                    bridge
-                      .mediaCommand('seek', pos)
-                      .then(() => onRefreshMedia?.())
-                      .catch(() => {});
-                    onMediaUpdate({ ...media, positionSec: pos });
+                    scrubPosRef.current = pos;
+                    setScrubPos(pos);
+                    if (!isDraggingRef.current) {
+                      if (seekDebounceRef.current !== null) {
+                        window.clearTimeout(seekDebounceRef.current);
+                      }
+                      seekDebounceRef.current = window.setTimeout(() => {
+                        seekDebounceRef.current = null;
+                        commitSeek(pos);
+                      }, 80);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (isDraggingRef.current) {
+                      commitSeek(Number((e.target as HTMLInputElement).value));
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    isDraggingRef.current = false;
+                    scrubPosRef.current = null;
+                    setScrubPos(null);
+                  }}
+                  onBlur={() => {
+                    if (isDraggingRef.current && scrubPos !== null) {
+                      commitSeek(scrubPos);
+                    }
                   }}
                   className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-current"
                   style={{
@@ -339,7 +498,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   }}
                 />
                 <div className="flex items-center justify-between mt-1.5">
-                  <span className="text-[11px] tabular-nums text-[#858EA3]">{formatTime(media.positionSec)}</span>
+                  <span className="text-[11px] tabular-nums text-[#858EA3]">{formatTime(displayPos)}</span>
                   <div className="flex items-center gap-4">
                     <button
                       type="button"
@@ -558,7 +717,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             <div key={sc.id} className="relative group shrink-0">
               <button
                 type="button"
-                onClick={() => bridge.launchShortcut(sc.target)}
+                onClick={() => bridge.launchShortcut(sc.target).catch(() => {})}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   onDeleteShortcut(sc.id);
@@ -569,7 +728,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   isLightTheme ? 'bg-[#E2E6F0] hover:bg-[#D5DBE9]' : 'bg-[#181C26] hover:bg-[#222736]'
                 }`}
               >
-                <ShortcutIcon iconKey={sc.iconKey} />
+                <ShortcutIcon iconKey={sc.iconKey} iconUrl={sc.iconUrl} name={sc.name} />
               </button>
               <button
                 type="button"
@@ -587,73 +746,330 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
+            onClick={openAppPicker}
             aria-label={t.home.addShortcut}
             title={t.home.addShortcut}
-            className="w-11 h-11 rounded-[14px] border border-dashed border-[rgba(200,220,255,0.16)] flex items-center justify-center text-[#858EA3] hover:text-[#F2F5FB] hover:border-[rgba(200,220,255,0.3)] cursor-pointer shrink-0"
+            className={`w-11 h-11 rounded-[14px] border border-dashed flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+              isLightTheme
+                ? 'border-black/20 text-[#545C70] hover:text-[#0D111A] hover:border-black/40'
+                : 'border-[rgba(200,220,255,0.16)] text-[#858EA3] hover:text-[#F2F5FB] hover:border-[rgba(200,220,255,0.35)]'
+            }`}
           >
             <Plus className="w-4 h-4" />
           </button>
         </div>
       )}
+      </div>
 
+      {/* In-panel Installed Apps & Shortcut Picker Overlay */}
       {showAddModal && (
-        <div className={`${cardSurface} rounded-[16px] p-3 flex flex-wrap items-center gap-2`}>
-          <input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={t.home.shortcutName}
-            className="px-3 py-1.5 rounded-xl bg-[#1F2430] text-[#F2F5FB] text-[12.5px] border border-white/10 w-32"
-          />
-          <input
-            value={newTarget}
-            onChange={(e) => setNewTarget(e.target.value)}
-            placeholder={t.home.shortcutTarget}
-            className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-[#1F2430] text-[#F2F5FB] text-[12.5px] border border-white/10"
-          />
-          <div className="inline-flex bg-[#0B0D12] p-1 rounded-xl border border-white/8" role="group" aria-label={t.home.shortcutKind}>
-            {([
-              ['app', 'App'],
-              ['folder', 'Folder'],
-              ['url', 'URL'],
-            ] as const).map(([kindId, label]) => (
-              <button
-                key={kindId}
-                type="button"
-                onClick={() => setNewKind(kindId)}
-                className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors ${
-                  newKind === kindId ? 'bg-[#232836] text-[#F2F5FB]' : 'text-[#858EA3] hover:text-[#F2F5FB]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (!newName.trim() || !newTarget.trim()) return;
-              onAddShortcut({
-                name: newName.trim(),
-                target: newTarget.trim(),
-                kind: newKind,
-                iconKey: newKind === 'folder' ? 'folder' : newKind === 'url' ? 'url' : 'code',
-              });
-              setNewName('');
-              setNewTarget('');
+        <div
+          className={`absolute inset-0 z-30 px-5 pb-4 flex flex-col ${
+            isLightTheme ? 'bg-[#F5F7FC]' : 'bg-[#0B0D12]'
+          }`}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
               setShowAddModal(false);
-            }}
-            className="px-3.5 py-1.5 rounded-xl bg-[#6E87FF] text-[#08090C] text-[12.5px] font-semibold cursor-pointer"
+            }
+          }}
+        >
+          <div
+            className={`${cardSurface} rounded-[20px] p-3.5 flex-1 min-h-0 flex flex-col gap-2.5 shadow-xl`}
           >
-            {t.home.save}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAddModal(false)}
-            className="px-3 py-1.5 rounded-xl bg-[#1F2430] text-[#858EA3] text-[12.5px] cursor-pointer"
-          >
-            {t.home.cancel}
-          </button>
+            {/* Picker Header */}
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[13.5px] font-semibold truncate">{t.home.pickerTitle}</span>
+                <div
+                  className={`inline-flex p-0.5 rounded-xl border ${
+                    isLightTheme ? 'bg-[#E2E6F0] border-black/8' : 'bg-[#0B0D12] border-white/8'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPickerTab('installed')}
+                    className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors ${
+                      pickerTab === 'installed'
+                        ? isLightTheme
+                          ? 'bg-white text-[#0D111A] shadow-xs'
+                          : 'bg-[#232836] text-[#F2F5FB]'
+                        : 'text-[#858EA3]'
+                    }`}
+                  >
+                    {t.home.installedTab}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickerTab('manual')}
+                    className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors ${
+                      pickerTab === 'manual'
+                        ? isLightTheme
+                          ? 'bg-white text-[#0D111A] shadow-xs'
+                          : 'bg-[#232836] text-[#F2F5FB]'
+                        : 'text-[#858EA3]'
+                    }`}
+                  >
+                    {t.home.manualTab}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {pickerTab === 'installed' && (
+                  <button
+                    type="button"
+                    onClick={() => loadInstalledApps(true)}
+                    disabled={appsLoading}
+                    title={t.home.refreshApps}
+                    aria-label={t.home.refreshApps}
+                    className={`p-1.5 rounded-xl cursor-pointer transition-colors ${
+                      isLightTheme ? 'hover:bg-black/8 text-[#545C70]' : 'hover:bg-white/8 text-[#858EA3] hover:text-[#F2F5FB]'
+                    }`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${appsLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="px-2.5 py-1 rounded-xl bg-[#6E87FF] text-[#08090C] text-[11.5px] font-semibold cursor-pointer"
+                >
+                  {t.home.done}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  aria-label={t.home.cancel}
+                  className={`p-1.5 rounded-xl cursor-pointer transition-colors ${
+                    isLightTheme ? 'hover:bg-black/8 text-[#545C70]' : 'hover:bg-white/8 text-[#858EA3] hover:text-[#F2F5FB]'
+                  }`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {pickerTab === 'installed' ? (
+              <>
+                {/* Search bar */}
+                <div
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border shrink-0 ${
+                    isLightTheme ? 'bg-white border-black/10' : 'bg-[#0B0D12] border-white/10'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5 text-[#858EA3] shrink-0" />
+                  <input
+                    value={appQuery}
+                    onChange={(e) => setAppQuery(e.target.value)}
+                    autoFocus
+                    placeholder={t.home.searchApps}
+                    className={`flex-1 bg-transparent text-[12.5px] focus:outline-none ${
+                      isLightTheme ? 'text-[#0D111A] placeholder-slate-400' : 'text-[#F2F5FB] placeholder-[#545C70]'
+                    }`}
+                  />
+                  {appQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setAppQuery('')}
+                      aria-label="Очистить поиск"
+                      className="text-[#858EA3] hover:text-[#F2F5FB] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Installed Apps Grid */}
+                <div className="flex-1 min-h-0 overflow-y-auto island-scroll pr-1">
+                  {appsLoading && installedApps.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center gap-2 text-[#858EA3] text-[12.5px]">
+                      <Loader2 className="w-5 h-5 animate-spin text-[#6E87FF]" />
+                      <span>{t.home.scanningApps}</span>
+                    </div>
+                  ) : filteredApps.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center gap-2.5 text-center px-4">
+                      <span className="text-[12.5px] text-[#858EA3]">{t.home.noAppsFound}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickerTab('manual');
+                          if (appQuery.trim()) setNewName(appQuery.trim());
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-[#6E87FF]/15 text-[#6E87FF] text-[12px] font-medium cursor-pointer"
+                      >
+                        {t.home.manualTab}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {filteredApps.map((app) => {
+                        const existing = shortcuts.find(
+                          (s) => s.target.trim().toLowerCase() === app.target.trim().toLowerCase()
+                        );
+                        const inferredKey = inferShortcutIconKey(app.name, app.target, app.kind);
+                        return (
+                          <button
+                            key={app.id}
+                            type="button"
+                            onClick={() => {
+                              if (existing) {
+                                onDeleteShortcut(existing.id);
+                              } else {
+                                onAddShortcut({
+                                  name: app.name,
+                                  target: app.target,
+                                  kind: app.kind,
+                                  iconKey: inferredKey,
+                                  iconUrl: app.iconUrl,
+                                });
+                              }
+                            }}
+                            title={app.target}
+                            className={`px-2.5 py-2 rounded-[14px] border flex items-center gap-2.5 text-left cursor-pointer transition-colors ${
+                              existing
+                                ? isLightTheme
+                                  ? 'bg-[#6E87FF]/12 border-[#6E87FF]/40 text-[#0D111A]'
+                                  : 'bg-[#6E87FF]/14 border-[#6E87FF]/35 text-[#F2F5FB]'
+                                : isLightTheme
+                                  ? 'bg-white hover:bg-[#E2E6F0] border-black/8 text-[#0D111A]'
+                                  : 'bg-[#181C26] hover:bg-[#222736] border-white/6 text-[#F2F5FB]'
+                            }`}
+                          >
+                            <div
+                              className={`w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0 ${
+                                isLightTheme ? 'bg-[#ECEEF4]' : 'bg-[#0F1219]'
+                              }`}
+                            >
+                              <ShortcutIcon
+                                iconKey={inferredKey}
+                                iconUrl={app.iconUrl}
+                                name={app.name}
+                                className="w-5 h-5"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[12px] font-medium truncate leading-tight">{app.name}</div>
+                              <div className="text-[10.5px] text-[#858EA3] truncate mt-0.5">
+                                {app.source === 'desktop'
+                                  ? 'Desktop'
+                                  : app.source === 'start_menu'
+                                    ? 'Start Menu'
+                                    : app.source === 'uwp'
+                                      ? 'Microsoft Store'
+                                      : app.source === 'system'
+                                        ? 'Windows'
+                                        : 'Installed'}
+                              </div>
+                            </div>
+                            <span
+                              className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                                existing
+                                  ? 'bg-[#6E87FF] text-[#08090C]'
+                                  : isLightTheme
+                                    ? 'bg-[#ECEEF4] text-[#545C70]'
+                                    : 'bg-[#0F1219] text-[#858EA3]'
+                              }`}
+                            >
+                              {existing ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              /* Manual Path / Folder / URL Entry */
+              <div className="flex-1 flex flex-col justify-center gap-3 px-1">
+                <div className="grid grid-cols-1 gap-2.5">
+                  <input
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    autoFocus
+                    placeholder={t.home.shortcutName}
+                    className={`px-3 py-2 rounded-xl text-[12.5px] border focus:outline-none ${
+                      isLightTheme
+                        ? 'bg-white border-black/10 text-[#0D111A]'
+                        : 'bg-[#1F2430] border-white/10 text-[#F2F5FB]'
+                    }`}
+                  />
+                  <input
+                    value={newTarget}
+                    onChange={(e) => setNewTarget(e.target.value)}
+                    placeholder={t.home.shortcutTarget}
+                    className={`px-3 py-2 rounded-xl text-[12.5px] border focus:outline-none ${
+                      isLightTheme
+                        ? 'bg-white border-black/10 text-[#0D111A]'
+                        : 'bg-[#1F2430] border-white/10 text-[#F2F5FB]'
+                    }`}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className={`inline-flex p-1 rounded-xl border ${
+                      isLightTheme ? 'bg-[#E2E6F0] border-black/8' : 'bg-[#0B0D12] border-white/8'
+                    }`}
+                    role="group"
+                    aria-label={t.home.shortcutKind}
+                  >
+                    {([
+                      ['app', 'App'],
+                      ['folder', 'Folder'],
+                      ['url', 'URL'],
+                    ] as const).map(([kindId, label]) => (
+                      <button
+                        key={kindId}
+                        type="button"
+                        onClick={() => setNewKind(kindId)}
+                        className={`px-3 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-colors ${
+                          newKind === kindId
+                            ? isLightTheme
+                              ? 'bg-white text-[#0D111A]'
+                              : 'bg-[#232836] text-[#F2F5FB]'
+                            : 'text-[#858EA3] hover:text-[#F2F5FB]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddModal(false)}
+                      className={`px-3.5 py-1.5 rounded-xl text-[12.5px] cursor-pointer ${
+                        isLightTheme ? 'bg-[#E2E6F0] text-[#545C70]' : 'bg-[#1F2430] text-[#858EA3]'
+                      }`}
+                    >
+                      {t.home.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newName.trim() || !newTarget.trim()) return;
+                        const cleanName = newName.trim();
+                        const cleanTarget = newTarget.trim();
+                        onAddShortcut({
+                          name: cleanName,
+                          target: cleanTarget,
+                          kind: newKind,
+                          iconKey: inferShortcutIconKey(cleanName, cleanTarget, newKind),
+                        });
+                        setNewName('');
+                        setNewTarget('');
+                        setShowAddModal(false);
+                      }}
+                      className="px-4 py-1.5 rounded-xl bg-[#6E87FF] text-[#08090C] text-[12.5px] font-semibold cursor-pointer"
+                    >
+                      {t.home.save}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
