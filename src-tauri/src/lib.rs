@@ -2071,7 +2071,7 @@ pub fn run() {
         store.data_dir.join("wallpaper_thumbs"),
     ));
 
-    tauri::Builder::default()
+    match tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
             storage: store.clone(),
@@ -2669,10 +2669,14 @@ pub fn run() {
                 let menu = Menu::with_items(app, &[&open_item, &settings_item, &quit_item])
                     .map_err(|e| e.to_string())?;
 
-                let icon = app
-                    .default_window_icon()
-                    .cloned()
-                    .unwrap_or_else(build_fallback_tray_icon);
+                let icon = match app.default_window_icon() {
+                    Some(img) => tauri::image::Image::new_owned(
+                        img.rgba().to_vec(),
+                        img.width(),
+                        img.height(),
+                    ),
+                    None => build_fallback_tray_icon(),
+                };
                 let tray_ov = overlay.clone();
                 let tray_vis = visibility_gen.clone();
                 let tray_ov_click = overlay.clone();
