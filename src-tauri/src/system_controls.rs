@@ -1072,8 +1072,7 @@ pub fn read_physical_monitors() -> Vec<PhysicalMonitorInfo> {
                         &mut min_b,
                         &mut cur_b,
                         &mut max_b,
-                    )
-                    .is_ok()
+                    ) != 0
                         && max_b > min_b
                     {
                         brightness =
@@ -1145,12 +1144,11 @@ pub fn set_monitor_ddc_brightness(monitor_index: usize, brightness: u32) -> Resu
                         &mut min_b,
                         &mut cur_b,
                         &mut max_b,
-                    )
-                    .is_ok()
+                    ) != 0
                         && max_b > min_b
                     {
                         let target = min_b + ((max_b - min_b) * clamped) / 100;
-                        if SetMonitorBrightness(phys[0].hPhysicalMonitor, target).is_ok() {
+                        if SetMonitorBrightness(phys[0].hPhysicalMonitor, target) != 0 {
                             ddc_applied = true;
                         }
                     }

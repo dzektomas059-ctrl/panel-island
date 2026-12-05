@@ -1707,7 +1707,6 @@ pub fn run() {
                             continue;
                         }
 
-                        let mut in_zone_now = ov.expanded || ov.has_live_card || ov.modal_open;
                         let should_ignore = if ov.selection_active || ov.modal_open {
                             next_sleep_ms = 16;
                             false
@@ -1730,7 +1729,7 @@ pub fn run() {
                             } else {
                                 (ov.collapsed_height + 100.0) * factor
                             };
-                            in_zone_now = (local_x - center_x).abs() <= zone_half_w
+                            let in_zone_now = (local_x - center_x).abs() <= zone_half_w
                                 && local_y >= -4.0
                                 && local_y <= zone_max_y;
 
