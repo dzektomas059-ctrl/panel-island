@@ -1049,16 +1049,15 @@ pub fn read_physical_monitors() -> Vec<PhysicalMonitorInfo> {
             if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_ok() && count > 0 {
                 let mut phys = vec![PHYSICAL_MONITOR::default(); count as usize];
                 if GetPhysicalMonitorsFromHMONITOR(hmon, &mut phys).is_ok() {
-                    let desc_len = phys[0]
-                        .szPhysicalMonitorDescription
+                    let desc_buf = phys[0].szPhysicalMonitorDescription;
+                    let desc_len = desc_buf
                         .iter()
                         .position(|&c| c == 0)
-                        .unwrap_or(phys[0].szPhysicalMonitorDescription.len());
-                    let phys_desc =
-                        OsString::from_wide(&phys[0].szPhysicalMonitorDescription[..desc_len])
-                            .to_string_lossy()
-                            .trim()
-                            .to_string();
+                        .unwrap_or(desc_buf.len());
+                    let phys_desc = OsString::from_wide(&desc_buf[..desc_len])
+                        .to_string_lossy()
+                        .trim()
+                        .to_string();
                     if friendly_name.starts_with("Монитор")
                         && !phys_desc.is_empty()
                         && phys_desc != "Generic PnP Monitor"
