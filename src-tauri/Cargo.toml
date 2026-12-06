@@ -28,6 +28,8 @@ reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls", "multi
 keyring = "3.6"
 base64 = "0.22"
 image = "0.25"
+lopdf = "0.48"
+trash = "5"
 uuid = { version = "1.12", features = ["v4"] }
 chrono = "0.4"
 
@@ -48,6 +50,7 @@ windows = { version = "0.59", features = [
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Console",
+  "Win32_System_Ole",
   "Win32_System_Variant",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",

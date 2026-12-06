@@ -33,6 +33,15 @@ import {
   computeAccordionLayout,
   snapCarouselIndex,
   mergeMissingHotkeys,
+  classifyDragShiftFiles,
+  getDragShiftSectorsForPage,
+  hitTestRadialSector,
+  formatBytesRu,
+  formatFileSizeDelta,
+  extractNotePreview,
+  computeDockTimerRemaining,
+  formatDockDuration,
+  resolveNextDockWindowAction,
 } from './pureLogic';
 import { resolveLocale } from '../i18n/translations';
 import type { AudioState, IslandSettings, SystemControlsState, WallpaperItem } from '../types/island';
@@ -541,6 +550,103 @@ test('mergeMissingHotkeys appends new defaults without overwriting user bindings
   ]);
 });
 
+test('classifyDragShiftFiles identifies image, pdf, mixed, and unknown selections', () => {
+  const imgs = classifyDragShiftFiles(['C:\\Users\\demo\\a.PNG', 'C:\\Users\\demo\\b.webp']);
+  assert.equal(imgs.category, 'image');
+  assert.equal(imgs.suggestedPage, 'images');
+  assert.deepEqual(imgs.extensions, ['png', 'webp']);
 
+  const pdfs = classifyDragShiftFiles(['D:\\Docs\\contract.PDF']);
+  assert.equal(pdfs.category, 'pdf');
+  assert.equal(pdfs.suggestedPage, 'pdf');
 
+  const mixed = classifyDragShiftFiles(['a.jpg', 'b.pdf']);
+  assert.equal(mixed.category, 'mixed');
+
+  const empty = classifyDragShiftFiles([]);
+  assert.equal(empty.category, 'unknown');
+  assert.equal(empty.suggestedPage, 'images');
+});
+
+test('getDragShiftSectorsForPage filters enabled actions by category and count', () => {
+  const pdfSectorsOnPdf = getDragShiftSectorsForPage('pdf', 'pdf', 1);
+  const split = pdfSectorsOnPdf.find((s) => s.id === 'pdf_split')!;
+  const merge = pdfSectorsOnPdf.find((s) => s.id === 'pdf_merge')!;
+  const imgToPdf = pdfSectorsOnPdf.find((s) => s.id === 'images_to_pdf')!;
+  assert.equal(split.enabled, true);
+  assert.equal(merge.enabled, false);
+  assert.equal(imgToPdf.enabled, false);
+
+  const imgSectorsOnPdf = getDragShiftSectorsForPage('images', 'pdf', 1);
+  assert.equal(imgSectorsOnPdf.every((s) => !s.enabled), true);
+
+  const pdfSectorsMulti = getDragShiftSectorsForPage('pdf', 'pdf', 2);
+  assert.equal(pdfSectorsMulti.find((s) => s.id === 'pdf_merge')?.enabled, true);
+});
+
+test('hitTestRadialSector maps 6 radial sectors clockwise from top and respects center/outer bounds', () => {
+  assert.equal(hitTestRadialSector(0, 0), -1);
+  assert.equal(hitTestRadialSector(12, -15), -1);
+  assert.equal(hitTestRadialSector(0, -195), -1);
+
+  assert.equal(hitTestRadialSector(0, -90), 0);
+  assert.equal(hitTestRadialSector(78, -45), 1);
+  assert.equal(hitTestRadialSector(78, 45), 2);
+  assert.equal(hitTestRadialSector(0, 90), 3);
+  assert.equal(hitTestRadialSector(-78, 45), 4);
+  assert.equal(hitTestRadialSector(-78, -45), 5);
+});
+
+test('formatBytesRu and formatFileSizeDelta format Russian sizes and compression savings', () => {
+  assert.equal(formatBytesRu(512), '512 Б');
+  assert.equal(formatBytesRu(480 * 1024), '480 КБ');
+  assert.equal(formatFileSizeDelta(2.4 * 1024 * 1024, 480 * 1024), '2.4 МБ → 480 КБ (−80%)');
+  assert.equal(formatFileSizeDelta(100 * 1024, 120 * 1024), '100 КБ → 120 КБ');
+});
+
+test('extractNotePreview picks open tasks or strips HTML content safely', () => {
+  const empty = extractNotePreview([]);
+  assert.equal(empty.title, 'Заметки');
+  assert.equal(empty.openTasks, 0);
+
+  const folders = [
+    {
+      id: 'n1',
+      name: 'Спринт',
+      contentHtml: '<p>План <b>релиза</b></p>',
+      tasks: [
+        { id: 't1', text: 'Готово', done: true },
+        { id: 't2', text: 'Фикс дока', done: false },
+        { id: 't3', text: 'Тесты', done: false },
+      ],
+      updatedAt: 1000,
+    },
+  ];
+  const preview = extractNotePreview(folders);
+  assert.equal(preview.title, 'Спринт');
+  assert.equal(preview.subtitle, 'Фикс дока (+1)');
+  assert.equal(preview.openTasks, 2);
+});
+
+test('computeDockTimerRemaining and resolveNextDockWindowAction handle repeat click minimize', () => {
+  const now = 1_000_000;
+  assert.equal(
+    computeDockTimerRemaining(
+      { label: 'Фокус', totalSec: 1500, remainingSec: 1500, running: true, endTimeMs: now + 90_000 },
+      now
+    ),
+    90
+  );
+  assert.equal(formatDockDuration(90), '01:30');
+
+  const activeSingle = [
+    { hwnd: 111, pid: 1, title: 'Chrome', exeName: 'chrome.exe', exePath: '', isActive: true, isMinimized: false },
+  ];
+  assert.deepEqual(resolveNextDockWindowAction(activeSingle), { action: 'minimize', targetHwnd: 111 });
+
+  const inactiveSingle = [
+    { hwnd: 111, pid: 1, title: 'Chrome', exeName: 'chrome.exe', exePath: '', isActive: false, isMinimized: true },
+  ];
+  assert.deepEqual(resolveNextDockWindowAction(inactiveSingle), { action: 'focus', targetHwnd: 111 });
+});
 

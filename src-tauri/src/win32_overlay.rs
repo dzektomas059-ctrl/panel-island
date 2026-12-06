@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 #[cfg(windows)]
 use windows::core::{PCWSTR, PWSTR};
 #[cfg(windows)]
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 #[cfg(windows)]
@@ -36,13 +36,15 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumWindows, FindWindowExW, FindWindowW,
-    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED,
+    GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    PostMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_TOPMOST,
+    SET_WINDOW_POS_FLAGS, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_NONE, WINDOW_DISPLAY_AFFINITY,
+    WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -61,6 +63,8 @@ pub struct DockWindowInfo {
 #[cfg(windows)]
 static PREV_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
+static LAST_EXTERNAL_FG_HWND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static INPUT_FOCUS_ALLOWED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static APPBAR_REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -70,6 +74,10 @@ static TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static EVER_HID_TASKBAR: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static TASKBAR_RESTORED_FOR_EXIT: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static ORIG_TASKBAR_STATE: AtomicIsize = AtomicIsize::new(-1);
+#[cfg(windows)]
+static ORIG_PRIMARY_WORKAREA: LazyLock<Mutex<Option<RECT>>> = LazyLock::new(|| Mutex::new(None));
 #[cfg(windows)]
 static HIDDEN_TASKBAR_HWNDS: LazyLock<Mutex<Vec<isize>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 #[cfg(windows)]
@@ -92,6 +100,31 @@ pub fn apply_overlay_window_styles(hwnd_raw: isize) {
             flags |= SWP_FRAMECHANGED;
         }
         SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).ok();
+    }
+}
+
+/// Ensures topmost + toolwindow + non-activating flags stay intact on dock/overlay.
+#[cfg(windows)]
+pub fn ensure_dock_no_activate(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let required = (WS_EX_TOPMOST.0 as isize)
+            | (WS_EX_TOOLWINDOW.0 as isize)
+            | (WS_EX_NOACTIVATE.0 as isize);
+        if (ex_style & required) != required {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | required);
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+            .ok();
+        }
     }
 }
 
@@ -646,14 +679,86 @@ fn collect_taskbar_hwnds() -> Vec<HWND> {
     list
 }
 
-/// Hides the native Windows taskbars (`Shell_TrayWnd` and `Shell_SecondaryTrayWnd`) while Island is running.
+#[cfg(windows)]
+fn set_taskbar_appbar_state(tray_hwnd: HWND, state_val: isize) {
+    const ABM_SETSTATE: u32 = 10;
+    unsafe {
+        let mut abd: APPBARDATA = std::mem::zeroed();
+        abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        abd.hWnd = tray_hwnd;
+        abd.lParam = LPARAM(state_val);
+        let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+    }
+}
+
+#[cfg(windows)]
+fn get_taskbar_appbar_state(tray_hwnd: HWND) -> isize {
+    const ABM_GETSTATE: u32 = 4;
+    unsafe {
+        let mut abd: APPBARDATA = std::mem::zeroed();
+        abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        abd.hWnd = tray_hwnd;
+        SHAppBarMessage(ABM_GETSTATE, &mut abd) as isize
+    }
+}
+
+/// Hides the native Windows taskbars (`Shell_TrayWnd` and `Shell_SecondaryTrayWnd`) and releases the
+/// bottom WorkArea so maximized windows stretch to 100% of the monitor height without any wallpaper gap.
 #[cfg(windows)]
 pub fn hide_windows_taskbars() {
+    const ABS_AUTOHIDE: isize = 0x1;
     if TASKBAR_RESTORED_FOR_EXIT.load(Ordering::SeqCst) {
         return;
     }
     let hwnds = collect_taskbar_hwnds();
     unsafe {
+        if let Ok(mut orig_wa_guard) = ORIG_PRIMARY_WORKAREA.lock() {
+            if orig_wa_guard.is_none() {
+                let mut wa = RECT::default();
+                if SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some(&mut wa as *mut RECT as *mut std::ffi::c_void),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+                .is_ok()
+                {
+                    *orig_wa_guard = Some(wa);
+                }
+            }
+        }
+
+        if let Some(primary) = hwnds.first().copied().filter(|h| !h.0.is_null()) {
+            let cur_state = get_taskbar_appbar_state(primary);
+            let _ = ORIG_TASKBAR_STATE.compare_exchange(
+                -1,
+                cur_state,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+            set_taskbar_appbar_state(primary, cur_state | ABS_AUTOHIDE);
+
+            let mon = MonitorFromWindow(primary, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let mut full_wa = RECT {
+                    left: mi.rcMonitor.left,
+                    top: mi.rcWork.top.max(mi.rcMonitor.top),
+                    right: mi.rcMonitor.right,
+                    bottom: mi.rcMonitor.bottom,
+                };
+                let _ = SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut full_wa as *mut RECT as *mut std::ffi::c_void),
+                    SPIF_SENDCHANGE,
+                );
+            }
+        }
+
         let mut guard = HIDDEN_TASKBAR_HWNDS.lock().ok();
         for hwnd in hwnds {
             let raw = hwnd.0 as isize;
@@ -674,7 +779,8 @@ pub fn hide_windows_taskbars() {
     }
 }
 
-/// Restores any Windows taskbars hidden by Island (`SW_SHOW`). Always safe to call multiple times.
+/// Restores any Windows taskbars hidden by Island (`SW_SHOW`), original AppBar auto-hide state, and original WorkArea.
+/// Always safe to call multiple times (including during exit or panic).
 #[cfg(windows)]
 pub fn restore_windows_taskbars(is_exit: bool) {
     if is_exit {
@@ -682,6 +788,7 @@ pub fn restore_windows_taskbars(is_exit: bool) {
     }
     let was_hidden = TASKBAR_HIDDEN.swap(false, Ordering::SeqCst);
     let ever_hid = EVER_HID_TASKBAR.load(Ordering::SeqCst);
+    let hwnds = collect_taskbar_hwnds();
     unsafe {
         if let Ok(mut vec) = HIDDEN_TASKBAR_HWNDS.lock() {
             for raw in vec.drain(..) {
@@ -691,10 +798,26 @@ pub fn restore_windows_taskbars(is_exit: bool) {
             }
         }
         if was_hidden || (is_exit && ever_hid) {
-            for hwnd in collect_taskbar_hwnds() {
+            for hwnd in &hwnds {
                 if !hwnd.0.is_null() {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = ShowWindow(*hwnd, SW_SHOW);
                 }
+            }
+        }
+        let orig_state = ORIG_TASKBAR_STATE.swap(-1, Ordering::SeqCst);
+        if orig_state >= 0 {
+            if let Some(primary) = hwnds.first().copied().filter(|h| !h.0.is_null()) {
+                set_taskbar_appbar_state(primary, orig_state);
+            }
+        }
+        if let Ok(mut orig_wa_guard) = ORIG_PRIMARY_WORKAREA.lock() {
+            if let Some(mut orig_wa) = orig_wa_guard.take() {
+                let _ = SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut orig_wa as *mut RECT as *mut std::ffi::c_void),
+                    SPIF_SENDCHANGE,
+                );
             }
         }
     }
@@ -836,12 +959,154 @@ fn get_cached_exe_icon(exe_path: &str) -> Option<String> {
     extracted
 }
 
+#[cfg(windows)]
+fn is_shell_or_desktop_class(hwnd: HWND) -> bool {
+    unsafe {
+        let mut cls = [0u16; 96];
+        let len = GetClassNameW(hwnd, &mut cls);
+        if len <= 0 {
+            return false;
+        }
+        let name = String::from_utf16_lossy(&cls[..len as usize]);
+        matches!(
+            name.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostWindow"
+                | "ForegroundStaging"
+                | "SearchHost"
+                | "LockApp"
+                | "ApplicationManager_DesktopShellWindow"
+                | "EdgeUiInputTopWndClass"
+                | "DummyDwmListenerWindow"
+        )
+    }
+}
+
+/// Records the active external (non-Island) foreground window so dock clicks never lose track of which app had focus.
+#[cfg(windows)]
+pub fn refresh_last_external_foreground() -> isize {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return LAST_EXTERNAL_FG_HWND.load(Ordering::SeqCst);
+        }
+        let mut fg_pid = 0u32;
+        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid != 0 && fg_pid != std::process::id() {
+            let raw = fg.0 as isize;
+            LAST_EXTERNAL_FG_HWND.store(raw, Ordering::SeqCst);
+            return raw;
+        }
+        LAST_EXTERNAL_FG_HWND.load(Ordering::SeqCst)
+    }
+}
+
+/// Returns `true` if the active non-desktop window on the dock's monitor overlaps the bottom dock zone
+/// (or is maximized), so the dock can smoothly auto-hide like LumaBar / Windows auto-hide taskbar.
+#[cfg(windows)]
+pub fn is_bottom_dock_obstructed(
+    dock_hwnd_raw: isize,
+    dock_w_logical: f64,
+    dock_h_logical: f64,
+) -> bool {
+    unsafe {
+        let fg_raw = refresh_last_external_foreground();
+        if fg_raw == 0 {
+            return false;
+        }
+        let fg = HWND(fg_raw as *mut _);
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        if is_shell_or_desktop_class(fg) {
+            return false;
+        }
+
+        let dock_hwnd = HWND(dock_hwnd_raw as *mut _);
+        let dock_mon = MonitorFromWindow(dock_hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+        if dock_mon.0 != fg_mon.0 {
+            return false;
+        }
+
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(dock_mon, &mut mi).as_bool() {
+            return false;
+        }
+
+        if IsZoomed(fg).as_bool() {
+            return true;
+        }
+
+        let mut fg_rect = RECT::default();
+        if GetWindowRect(fg, &mut fg_rect).is_err() {
+            return false;
+        }
+
+        let dpi = GetDpiForWindow(dock_hwnd).max(96) as f64;
+        let scale = (dpi / 96.0).max(1.0);
+        let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+        let dock_phys_w = ((dock_w_logical.max(240.0) * scale).round() as i32).min(mon_w);
+        let dock_phys_h = ((dock_h_logical.max(48.0) * scale).round() as i32) + ((12.0 * scale).round() as i32);
+        let dock_left = mi.rcMonitor.left + (mon_w - dock_phys_w) / 2;
+        let dock_right = dock_left + dock_phys_w;
+        let dock_top = mi.rcMonitor.bottom - dock_phys_h;
+
+        fg_rect.bottom > dock_top
+            && fg_rect.top < mi.rcMonitor.bottom
+            && fg_rect.right > dock_left
+            && fg_rect.left < dock_right
+    }
+}
+
+/// Returns `true` when the cursor touches the invisible 3px bottom-edge trigger band within the dock's horizontal span.
+#[cfg(windows)]
+pub fn is_cursor_at_dock_bottom_trigger(dock_hwnd_raw: isize, dock_w_logical: f64) -> bool {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let dock_hwnd = HWND(dock_hwnd_raw as *mut _);
+        let monitor = MonitorFromWindow(dock_hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return false;
+        }
+        let dpi = GetDpiForWindow(dock_hwnd).max(96) as f64;
+        let scale = (dpi / 96.0).max(1.0);
+        let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+        let dock_phys_w = ((dock_w_logical.max(240.0) * scale).round() as i32).min(mon_w);
+        let dock_left = mi.rcMonitor.left + (mon_w - dock_phys_w) / 2;
+        let dock_right = dock_left + dock_phys_w;
+        let trigger_h = ((4.0 * scale).round() as i32).max(3);
+
+        pt.y >= mi.rcMonitor.bottom - trigger_h
+            && pt.y <= mi.rcMonitor.bottom + 2
+            && pt.x >= dock_left - 12
+            && pt.x <= dock_right + 12
+    }
+}
+
 /// Enumerates visible top-level user application windows (Alt-Tab / taskbar style).
 #[cfg(windows)]
 pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
     struct ScanCtx {
         self_pid: u32,
         fg_hwnd: isize,
+        fg_root_hwnd: isize,
         items: Vec<DockWindowInfo>,
     }
 
@@ -883,30 +1148,7 @@ pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
             return BOOL(1);
         }
 
-        let mut cls_buf = [0u16; 96];
-        let cls_len = GetClassNameW(hwnd, &mut cls_buf);
-        let class_name = if cls_len > 0 {
-            String::from_utf16_lossy(&cls_buf[..cls_len as usize])
-        } else {
-            String::new()
-        };
-        if matches!(
-            class_name.as_str(),
-            "Progman"
-                | "WorkerW"
-                | "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "NotifyIconOverflowWindow"
-                | "TopLevelWindowForOverflowXamlIsland"
-                | "Windows.UI.Core.CoreWindow"
-                | "XamlExplorerHostWindow"
-                | "ForegroundStaging"
-                | "SearchHost"
-                | "LockApp"
-                | "ApplicationManager_DesktopShellWindow"
-                | "EdgeUiInputTopWndClass"
-                | "DummyDwmListenerWindow"
-        ) {
+        if is_shell_or_desktop_class(hwnd) {
             return BOOL(1);
         }
 
@@ -934,12 +1176,14 @@ pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
         }
 
         let (mut exe_path, mut exe_name) = query_pid_image_path(pid).unwrap_or_default();
+        let mut core_hwnd_raw = 0isize;
         if exe_name.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
             let core_cls: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
             if let Ok(core_hwnd) =
                 FindWindowExW(Some(hwnd), None, PCWSTR(core_cls.as_ptr()), PCWSTR::null())
             {
                 if !core_hwnd.0.is_null() {
+                    core_hwnd_raw = core_hwnd.0 as isize;
                     let mut core_pid = 0u32;
                     let _ = GetWindowThreadProcessId(core_hwnd, Some(&mut core_pid));
                     if core_pid != 0 {
@@ -953,6 +1197,9 @@ pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
             }
         }
 
+        let is_fg_match = hwnd_raw == ctx.fg_hwnd
+            || hwnd_raw == ctx.fg_root_hwnd
+            || (core_hwnd_raw != 0 && core_hwnd_raw == ctx.fg_hwnd);
         let icon_url = get_cached_exe_icon(&exe_path);
         ctx.items.push(DockWindowInfo {
             hwnd: hwnd_raw,
@@ -961,16 +1208,26 @@ pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
             exe_name,
             exe_path,
             icon_url,
-            is_active: hwnd_raw == ctx.fg_hwnd && !is_minimized,
+            is_active: is_fg_match && !is_minimized,
             is_minimized,
         });
 
         BOOL(1)
     }
 
+    let eff_fg = refresh_last_external_foreground();
+    let eff_root = unsafe {
+        if eff_fg != 0 {
+            GetAncestor(HWND(eff_fg as *mut _), GA_ROOT).0 as isize
+        } else {
+            0
+        }
+    };
+
     let mut ctx = ScanCtx {
         self_pid: std::process::id(),
-        fg_hwnd: unsafe { GetForegroundWindow().0 as isize },
+        fg_hwnd: eff_fg,
+        fg_root_hwnd: eff_root,
         items: Vec::with_capacity(24),
     };
     unsafe {
@@ -979,7 +1236,41 @@ pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
     ctx.items
 }
 
-/// Focuses/restores an open window, or minimizes it if it is already active in the foreground.
+#[cfg(windows)]
+fn is_hwnd_effectively_active(target_raw: isize, effective_fg_raw: isize) -> bool {
+    if target_raw == 0 || effective_fg_raw == 0 {
+        return false;
+    }
+    if target_raw == effective_fg_raw {
+        return true;
+    }
+    unsafe {
+        let fg_hwnd = HWND(effective_fg_raw as *mut _);
+        if GetAncestor(fg_hwnd, GA_ROOT).0 as isize == target_raw {
+            return true;
+        }
+        if let Ok(owner) = GetWindow(fg_hwnd, GW_OWNER) {
+            if owner.0 as isize == target_raw {
+                return true;
+            }
+        }
+        let target_hwnd = HWND(target_raw as *mut _);
+        let core_cls: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
+        if let Ok(core_hwnd) = FindWindowExW(
+            Some(target_hwnd),
+            None,
+            PCWSTR(core_cls.as_ptr()),
+            PCWSTR::null(),
+        ) {
+            if core_hwnd.0 as isize == effective_fg_raw {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Focuses/restores an open window, or minimizes it if it is currently active in the foreground.
 #[cfg(windows)]
 pub fn focus_or_minimize_window(hwnd_raw: isize) -> Result<(), String> {
     if hwnd_raw == 0 {
@@ -990,18 +1281,35 @@ pub fn focus_or_minimize_window(hwnd_raw: isize) -> Result<(), String> {
         if GetWindowThreadProcessId(hwnd, None) == 0 {
             return Err("Окно уже закрыто".into());
         }
-        let fg_hwnd = GetForegroundWindow();
+        let raw_fg = GetForegroundWindow();
+        let mut raw_fg_pid = 0u32;
+        if !raw_fg.0.is_null() {
+            let _ = GetWindowThreadProcessId(raw_fg, Some(&mut raw_fg_pid));
+        }
+        let effective_fg_raw = if raw_fg.0.is_null() || raw_fg_pid == std::process::id() {
+            LAST_EXTERNAL_FG_HWND.load(Ordering::SeqCst)
+        } else {
+            raw_fg.0 as isize
+        };
+
         let is_minimized = IsIconic(hwnd).as_bool();
-        if fg_hwnd.0 as isize == hwnd_raw && !is_minimized {
+        if is_hwnd_effectively_active(hwnd_raw, effective_fg_raw) && !is_minimized {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            let _ = LAST_EXTERNAL_FG_HWND.compare_exchange(
+                effective_fg_raw,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             return Ok(());
         }
+
         if is_minimized {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         let _ = AllowSetForegroundWindow(u32::MAX);
-        let fg_tid = if !fg_hwnd.0.is_null() {
-            GetWindowThreadProcessId(fg_hwnd, None)
+        let fg_tid = if !raw_fg.0.is_null() {
+            GetWindowThreadProcessId(raw_fg, None)
         } else {
             0
         };
@@ -1014,6 +1322,29 @@ pub fn focus_or_minimize_window(hwnd_raw: isize) -> Result<(), String> {
         if attached {
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
         }
+        LAST_EXTERNAL_FG_HWND.store(hwnd_raw, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Requests closing a top-level window gracefully via `WM_CLOSE`.
+#[cfg(windows)]
+pub fn close_dock_window(hwnd_raw: isize) -> Result<(), String> {
+    if hwnd_raw == 0 {
+        return Err("Некорректный дескриптор окна".into());
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        if GetWindowThreadProcessId(hwnd, None) == 0 {
+            return Err("Окно уже закрыто".into());
+        }
+        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())?;
+        let _ = LAST_EXTERNAL_FG_HWND.compare_exchange(
+            hwnd_raw,
+            0,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
     }
     Ok(())
 }
@@ -1099,10 +1430,32 @@ pub fn get_cursor_and_window_rect(
     None
 }
 #[cfg(not(windows))]
+pub fn ensure_dock_no_activate(_hwnd_raw: isize) {}
+#[cfg(not(windows))]
+pub fn refresh_last_external_foreground() -> isize {
+    0
+}
+#[cfg(not(windows))]
+pub fn is_bottom_dock_obstructed(
+    _dock_hwnd_raw: isize,
+    _dock_w_logical: f64,
+    _dock_h_logical: f64,
+) -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn is_cursor_at_dock_bottom_trigger(_dock_hwnd_raw: isize, _dock_w_logical: f64) -> bool {
+    false
+}
+#[cfg(not(windows))]
 pub fn enumerate_open_windows() -> Vec<DockWindowInfo> {
     Vec::new()
 }
 #[cfg(not(windows))]
 pub fn focus_or_minimize_window(_hwnd_raw: isize) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub fn close_dock_window(_hwnd_raw: isize) -> Result<(), String> {
     Ok(())
 }

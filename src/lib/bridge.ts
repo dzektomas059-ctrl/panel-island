@@ -4,7 +4,11 @@ import type {
   ChatMessage,
   ChatThread,
   ClipboardItem,
+  DockCommandPayload,
+  DockSnapshotPayload,
   DockWindowItem,
+  DragShiftActionId,
+  DragShiftResultPayload,
   InstalledAppItem,
   IslandSettings,
   LauncherShortcut,
@@ -762,9 +766,13 @@ export const bridge = {
     }
   },
 
-  async syncDockWindowState(width: number, height: number): Promise<void> {
+  async syncDockWindowState(width: number, height: number, menuOpen?: boolean): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke('sync_dock_window_state', { width, height });
+      await tauriInvoke('sync_dock_window_state', {
+        width,
+        height,
+        menuOpen: menuOpen ?? null,
+      });
     }
   },
 
@@ -787,6 +795,24 @@ export const bridge = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ hwnd }),
     });
+  },
+
+  async closeDockWindow(hwnd: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('close_dock_window', { hwnd });
+    }
+  },
+
+  async syncDockSnapshot(payload: DockSnapshotPayload): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('sync_dock_snapshot', { payload });
+    }
+  },
+
+  async dockDispatchCommand(command: DockCommandPayload): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('dock_dispatch_command', { command });
+    }
   },
 
   async openLazySettingsWindow(section?: SettingsSectionId): Promise<void> {
@@ -909,6 +935,31 @@ export const bridge = {
       return;
     }
     await fetch('/api/wallpapers/stop-live', { method: 'POST' });
+  },
+
+  async dragshiftExecute(action: DragShiftActionId, paths: string[]): Promise<DragShiftResultPayload | null> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<DragShiftResultPayload>('dragshift_trigger_action', { action, paths });
+    }
+    return null;
+  },
+
+  async dragshiftClose(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('dragshift_close');
+    }
+  },
+
+  async dragshiftOpenFile(path: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('dragshift_open_file', { path });
+    }
+  },
+
+  async dragshiftUndo(paths: string[]): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('dragshift_undo', { paths });
+    }
   },
 
   async quitApp(): Promise<void> {

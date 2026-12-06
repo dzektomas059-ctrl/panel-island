@@ -77,7 +77,8 @@ export type LiveEventCardType =
   | 'download_done'
   | 'headphones_low'
   | 'vpn_connected'
-  | 'rain_warning';
+  | 'rain_warning'
+  | 'dragshift_done';
 
 export interface LiveEventCard {
   id: string;
@@ -506,3 +507,68 @@ export type SelectionOverlayMode =
   | 'qr_scan'
   | 'color_picker'
   | 'record_region';
+
+export type DragShiftPage = 'images' | 'pdf';
+
+export type DragShiftFileCategory = 'image' | 'pdf' | 'mixed' | 'unknown';
+
+export type DragShiftActionId =
+  | 'to_jpg'
+  | 'to_png'
+  | 'to_webp'
+  | 'to_ico'
+  | 'compress'
+  | 'resize_50'
+  | 'resize_1920'
+  | 'strip_exif'
+  | 'images_to_pdf'
+  | 'pdf_merge'
+  | 'pdf_split'
+  | 'pdf_rotate_90';
+
+export interface DragShiftSectorSpec {
+  id: DragShiftActionId;
+  label: string;
+  badge: string;
+  accent: string;
+  enabled: boolean;
+}
+
+export interface DragShiftOpenPayload {
+  page: DragShiftPage;
+  files: string[];
+  category: DragShiftFileCategory;
+  cursorX?: number;
+  cursorY?: number;
+}
+
+export interface DragShiftHoverPayload {
+  localX: number;
+  localY: number;
+}
+
+export interface DragShiftResultPayload {
+  action: DragShiftActionId;
+  actionLabel: string;
+  outputPath: string;
+  outputName: string;
+  createdPaths: string[];
+  inputCount: number;
+  beforeBytes: number;
+  afterBytes: number;
+  folderPath?: string;
+}
+
+export type DockCommandPayload =
+  | { kind: 'open_tab'; tab: IslandTabId }
+  | { kind: 'timer_toggle' }
+  | { kind: 'timer_reset' };
+
+export interface DockSnapshotPayload {
+  timer?: TimerState;
+  forecast?: WeatherForecast | null;
+  notes?: NoteFolder[];
+  metrics?: SystemMetrics;
+  media?: MediaTrackState;
+}
+

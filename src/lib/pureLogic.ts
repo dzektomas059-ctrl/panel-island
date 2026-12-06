@@ -1,11 +1,17 @@
 import type {
   ActiveDownloadState,
   AudioState,
+  DockWindowItem,
+  DragShiftActionId,
+  DragShiftFileCategory,
+  DragShiftPage,
+  DragShiftSectorSpec,
   HotkeyBinding,
   InstalledAppItem,
   IslandSettings,
   LivePillStateId,
   MediaTrackState,
+  NoteFolder,
   SystemControlsState,
   SystemMetrics,
   TimerState,
@@ -715,5 +721,213 @@ export function mergeMissingHotkeys(
   return missing.length > 0 ? [...base, ...missing] : base;
 }
 
+const DRAGSHIFT_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'ico']);
 
+export interface DragShiftFileClassification {
+  category: DragShiftFileCategory;
+  suggestedPage: DragShiftPage;
+  extensions: string[];
+  count: number;
+}
 
+export function classifyDragShiftFiles(paths: string[]): DragShiftFileClassification {
+  if (!Array.isArray(paths) || paths.length === 0) {
+    return { category: 'unknown', suggestedPage: 'images', extensions: [], count: 0 };
+  }
+  const exts: string[] = [];
+  let imgCount = 0;
+  let pdfCount = 0;
+  let otherCount = 0;
+
+  for (const raw of paths) {
+    const clean = raw.trim();
+    const dot = clean.lastIndexOf('.');
+    const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+    const ext = dot > slash && dot >= 0 ? clean.slice(dot + 1).toLowerCase() : '';
+    if (ext && !exts.includes(ext)) exts.push(ext);
+    if (DRAGSHIFT_IMAGE_EXTS.has(ext)) {
+      imgCount += 1;
+    } else if (ext === 'pdf') {
+      pdfCount += 1;
+    } else {
+      otherCount += 1;
+    }
+  }
+
+  let category: DragShiftFileCategory = 'unknown';
+  if (imgCount > 0 && pdfCount === 0 && otherCount === 0) {
+    category = 'image';
+  } else if (pdfCount > 0 && imgCount === 0 && otherCount === 0) {
+    category = 'pdf';
+  } else if (imgCount > 0 || pdfCount > 0) {
+    category = 'mixed';
+  }
+
+  const suggestedPage: DragShiftPage = category === 'pdf' ? 'pdf' : 'images';
+  return {
+    category,
+    suggestedPage,
+    extensions: exts,
+    count: paths.length,
+  };
+}
+
+export function getDragShiftSectorsForPage(
+  page: DragShiftPage,
+  category: DragShiftFileCategory = 'unknown',
+  fileCount = 0
+): DragShiftSectorSpec[] {
+  const allowImages = category === 'image' || category === 'mixed' || category === 'unknown';
+  const allowPdf = category === 'pdf' || category === 'mixed' || category === 'unknown';
+  const allowMerge = allowPdf && (fileCount === 0 || fileCount >= 2 || category === 'unknown');
+
+  if (page === 'images') {
+    return [
+      { id: 'to_jpg', label: 'В JPG', badge: 'JPG', accent: '#6E87FF', enabled: allowImages },
+      { id: 'to_png', label: 'В PNG', badge: 'PNG', accent: '#38BDF8', enabled: allowImages },
+      { id: 'to_webp', label: 'В WEBP', badge: 'WEBP', accent: '#22C55E', enabled: allowImages },
+      { id: 'compress', label: 'Сжать', badge: '−%', accent: '#F59E0B', enabled: allowImages },
+      { id: 'resize_50', label: 'Размер 50%', badge: '50%', accent: '#A855F7', enabled: allowImages },
+      { id: 'strip_exif', label: 'Без EXIF', badge: 'EXIF', accent: '#EC4899', enabled: allowImages },
+    ];
+  }
+
+  return [
+    { id: 'images_to_pdf', label: 'Фото → PDF', badge: 'PDF', accent: '#6E87FF', enabled: allowImages },
+    { id: 'pdf_merge', label: 'Склеить PDF', badge: '+PDF', accent: '#22C55E', enabled: allowMerge },
+    { id: 'pdf_split', label: 'Разбить PDF', badge: '1..N', accent: '#38BDF8', enabled: allowPdf },
+    { id: 'pdf_rotate_90', label: 'Поворот 90°', badge: '90°', accent: '#F59E0B', enabled: allowPdf },
+    { id: 'to_ico', label: 'Иконка ICO', badge: 'ICO', accent: '#A855F7', enabled: allowImages },
+    { id: 'resize_1920', label: 'До 1920px', badge: '1920', accent: '#EC4899', enabled: allowImages },
+  ];
+}
+
+export function getDragShiftActionLabel(action: DragShiftActionId): string {
+  switch (action) {
+    case 'to_jpg':
+      return 'Конвертация в JPG';
+    case 'to_png':
+      return 'Конвертация в PNG';
+    case 'to_webp':
+      return 'Конвертация в WEBP';
+    case 'to_ico':
+      return 'Иконка ICO';
+    case 'compress':
+      return 'Сжатие';
+    case 'resize_50':
+      return 'Уменьшение 50%';
+    case 'resize_1920':
+      return 'Ресайз до 1920px';
+    case 'strip_exif':
+      return 'Очистка EXIF';
+    case 'images_to_pdf':
+      return 'Сборка PDF';
+    case 'pdf_merge':
+      return 'Склейка PDF';
+    case 'pdf_split':
+      return 'Разбиение PDF';
+    case 'pdf_rotate_90':
+      return 'Поворот PDF 90°';
+  }
+}
+
+export function hitTestRadialSector(
+  dx: number,
+  dy: number,
+  sectorCount = 6,
+  innerRadius = 40,
+  outerRadius = 168
+): number {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || sectorCount <= 0) return -1;
+  const dist = Math.hypot(dx, dy);
+  if (dist < innerRadius || dist > outerRadius) return -1;
+  const stepDeg = 360 / sectorCount;
+  const angleDeg = (Math.atan2(dx, -dy) * 180) / Math.PI;
+  const shifted = (((angleDeg + stepDeg / 2) % 360) + 360) % 360;
+  return Math.floor(shifted / stepDeg) % sectorCount;
+}
+
+export function formatBytesRu(bytes: number): string {
+  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
+  if (safe < 1024) return `${Math.round(safe)} Б`;
+  if (safe < 1024 * 1024) return `${Math.round(safe / 1024)} КБ`;
+  return `${(safe / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+export function formatFileSizeDelta(beforeBytes: number, afterBytes: number): string {
+  const beforeStr = formatBytesRu(beforeBytes);
+  const afterStr = formatBytesRu(afterBytes);
+  if (beforeBytes > 0 && afterBytes >= 0 && afterBytes < beforeBytes) {
+    const pct = Math.round(((beforeBytes - afterBytes) / beforeBytes) * 100);
+    if (pct >= 2) {
+      return `${beforeStr} → ${afterStr} (−${pct}%)`;
+    }
+  }
+  return `${beforeStr} → ${afterStr}`;
+}
+
+export function extractNotePreview(folders: NoteFolder[]): {
+  title: string;
+  subtitle: string;
+  openTasks: number;
+  totalTasks: number;
+} {
+  if (!Array.isArray(folders) || folders.length === 0) {
+    return { title: 'Заметки', subtitle: 'Нет записей', openTasks: 0, totalTasks: 0 };
+  }
+  const active = folders.find((f) => f.tasks.some((t) => !t.done)) || folders[0];
+  const totalTasks = active.tasks.length;
+  const openTasks = active.tasks.filter((t) => !t.done).length;
+  const firstOpenTask = active.tasks.find((t) => !t.done)?.text?.trim();
+  const plainHtml = (active.contentHtml || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let subtitle = 'Пусто';
+  if (firstOpenTask) {
+    subtitle = openTasks > 1 ? `${firstOpenTask} (+${openTasks - 1})` : firstOpenTask;
+  } else if (plainHtml) {
+    subtitle = plainHtml;
+  } else if (totalTasks > 0) {
+    subtitle = `Выполнено ${totalTasks}/${totalTasks}`;
+  }
+
+  return {
+    title: active.name || 'Заметки',
+    subtitle,
+    openTasks,
+    totalTasks,
+  };
+}
+
+export function computeDockTimerRemaining(timer: TimerState, nowMs = Date.now()): number {
+  if (timer.running && timer.endTimeMs != null) {
+    return Math.max(0, Math.round((timer.endTimeMs - nowMs) / 1000));
+  }
+  return Math.max(0, Math.round(timer.remainingSec));
+}
+
+export function formatDockDuration(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function resolveNextDockWindowAction(
+  windows: DockWindowItem[]
+): { action: 'focus' | 'minimize'; targetHwnd: number } | null {
+  if (!Array.isArray(windows) || windows.length === 0) return null;
+  const activeIdx = windows.findIndex((w) => w.isActive && !w.isMinimized);
+  if (activeIdx >= 0) {
+    if (windows.length === 1) {
+      return { action: 'minimize', targetHwnd: windows[activeIdx].hwnd };
+    }
+    const nextWin = windows[(activeIdx + 1) % windows.length];
+    return { action: 'focus', targetHwnd: nextWin.hwnd };
+  }
+  const restorable = windows.find((w) => !w.isMinimized) || windows[0];
+  return { action: 'focus', targetHwnd: restorable.hwnd };
+}

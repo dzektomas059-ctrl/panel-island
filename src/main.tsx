@@ -142,6 +142,18 @@ const windowMode = new URLSearchParams(window.location.search).get('window');
 
 if (windowMode === 'wallpaper-live') {
   createRoot(rootEl).render(<WallpaperLiveView />);
+} else if (windowMode === 'dragshift') {
+  Promise.all([import('./components/DragShiftOverlay.tsx'), import('./index.css')])
+    .then(([{ DragShiftOverlay }]) => {
+      createRoot(rootEl).render(
+        <RootErrorBoundary>
+          <DragShiftOverlay />
+        </RootErrorBoundary>
+      );
+    })
+    .catch((err) => {
+      console.error('Failed to boot DragShift overlay:', err);
+    });
 } else {
   Promise.all([import('./App.tsx'), import('./index.css')])
     .then(([{ default: App }]) => {

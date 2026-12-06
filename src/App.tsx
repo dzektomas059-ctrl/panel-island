@@ -6,6 +6,9 @@ import {
   CharacterReaction,
   ChatThread,
   ClipboardItem,
+  DockCommandPayload,
+  DockSnapshotPayload,
+  DragShiftResultPayload,
   IslandSettings,
   IslandTabId,
   LauncherShortcut,
@@ -27,7 +30,9 @@ import {
   applyAudioSessionPatch,
   applyControlsOptimisticPatch,
   applySettingsPatch,
+  computeDockTimerRemaining,
   computeIslandHitAndPull,
+  formatFileSizeDelta,
   formatUptimeLabel,
   mergeMissingHotkeys,
   mergeUniqueById,
@@ -365,6 +370,16 @@ export default function App() {
   controlsRef.current = controls;
   const audioRef = useRef<AudioState | null>(null);
   audioRef.current = audio;
+  const timerRef = useRef(timer);
+  timerRef.current = timer;
+  const forecastRef = useRef(forecast);
+  forecastRef.current = forecast;
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
 
   const stateRefs = useRef({
     expanded: false,
@@ -489,6 +504,28 @@ export default function App() {
     };
   }, [isDockWindow, isSettingsWindow, isTauri, loaded]);
 
+  const handleToggleTimer = useCallback(() => {
+    setTimer((prev) => {
+      const nextRun = !prev.running;
+      const rem = computeDockTimerRemaining(prev);
+      return {
+        ...prev,
+        running: nextRun,
+        remainingSec: rem,
+        endTimeMs: nextRun ? Date.now() + rem * 1000 : null,
+      };
+    });
+  }, []);
+
+  const handleResetTimer = useCallback(() => {
+    setTimer((prev) => ({
+      ...prev,
+      running: false,
+      remainingSec: prev.totalSec,
+      endTimeMs: null,
+    }));
+  }, []);
+
   const applyMetricsSafely = useCallback((next: SystemMetrics) => {
     if (isAnimatingRef.current) {
       pendingMetricsRef.current = next;
@@ -574,9 +611,10 @@ export default function App() {
     if (activeCard.type === 'reminder' || activeCard.type === 'timer_done' || activeCard.type === 'headphones_low') {
       return;
     }
+    const delayMs = activeCard.type === 'dragshift_done' ? 10000 : 6000;
     const id = window.setTimeout(() => {
       setActiveCard((cur) => (cur?.id === activeCard.id ? null : cur));
-    }, 6000);
+    }, delayMs);
     return () => window.clearTimeout(id);
   }, [activeCard, cardHovered]);
 
@@ -1731,6 +1769,30 @@ export default function App() {
               });
             }
           }),
+          reg<DragShiftResultPayload>('island://dragshift-result', (res) => {
+            if (isAuxiliaryWindow || !res?.outputName) return;
+            const sizeDelta = formatFileSizeDelta(res.beforeBytes, res.afterBytes);
+            const countPrefix = res.inputCount > 1 ? `${res.inputCount} ф. · ` : '';
+            pushLiveCard({
+              type: 'dragshift_done',
+              title: res.outputName,
+              subtitle: `${res.actionLabel} · ${countPrefix}${sizeDelta}`,
+              accentColor: '#22C55E',
+              actionLabel: 'Открыть',
+              secondaryLabel: 'В папку',
+              payload: {
+                outputPath: res.outputPath,
+                folderPath: res.folderPath,
+                createdPaths: res.createdPaths,
+              },
+            });
+            setReaction('done');
+            window.setTimeout(() => setReaction('idle'), 1600);
+          }),
+          reg<{ error?: string }>('island://dragshift-error', (payload) => {
+            if (isAuxiliaryWindow) return;
+            showToast(payload?.error || 'Не удалось обработать файлы в DragShift');
+          }),
           reg<{ rms: number }>('island://voice-rms', (payload) => {
             if (!isAuxiliaryWindow && typeof payload?.rms === 'number') {
               setVoiceRms(payload.rms);
@@ -1774,19 +1836,68 @@ export default function App() {
             }
           }),
           reg<MediaTrackState>('island://external-media-updated', (extMedia) => {
-            if (!isAuxiliaryWindow && extMedia?.title) {
+            if (!isSettingsWindow && extMedia?.title) {
               applyMediaSafely(extMedia);
             }
           }),
           reg<{ active?: MediaTrackState | null; sessions?: MediaTrackState[] }>(
             'island://media-updated',
             (payload) => {
-              if (isAuxiliaryWindow || stateRefs.current.islandHidden || !payload) return;
+              if (
+                isSettingsWindow ||
+                (!isDockWindow && stateRefs.current.islandHidden) ||
+                !payload
+              ) {
+                return;
+              }
               const sessionList = Array.isArray(payload.sessions) ? payload.sessions : [];
               const nextTrack = payload.active && payload.active.title ? payload.active : DEFAULT_MEDIA;
               applyMediaSafely(nextTrack, sessionList);
             }
           ),
+          reg<SystemMetrics>('island://metrics-updated', (nextMetrics) => {
+            if (isDockWindow && nextMetrics && typeof nextMetrics.cpuPct === 'number') {
+              applyMetricsSafely(nextMetrics);
+            }
+          }),
+          reg<NoteFolder[]>('island://notes-updated', (nextNotes) => {
+            if (!isSettingsWindow && Array.isArray(nextNotes)) {
+              setNotes(nextNotes);
+            }
+          }),
+          reg<DockSnapshotPayload>('island://dock-snapshot', (snap) => {
+            if (!isDockWindow || !snap) return;
+            if (snap.timer) setTimer(snap.timer);
+            if (snap.forecast !== undefined) setForecast(snap.forecast);
+            if (Array.isArray(snap.notes)) setNotes(snap.notes);
+            if (snap.metrics) applyMetricsSafely(snap.metrics);
+            if (snap.media) applyMediaSafely(snap.media);
+          }),
+          reg<Record<string, unknown>>('island://dock-request-snapshot', () => {
+            if (isAuxiliaryWindow) return;
+            bridge
+              .syncDockSnapshot({
+                timer: timerRef.current,
+                forecast: forecastRef.current,
+                notes: notesRef.current,
+                metrics: metricsRef.current,
+                media: mediaRef.current,
+              })
+              .catch(() => {});
+          }),
+          reg<DockCommandPayload>('island://dock-command', (cmd) => {
+            if (isAuxiliaryWindow || !cmd) return;
+            if (cmd.kind === 'open_tab') {
+              clearTimersRef.current();
+              setIslandHidden(false);
+              setExpanded(true);
+              setActiveTab(cmd.tab);
+            } else if (cmd.kind === 'timer_toggle') {
+              handleToggleTimer();
+            } else if (cmd.kind === 'timer_reset') {
+              handleResetTimer();
+            }
+          }),
         ]);
       })
       .catch(() => {});
@@ -1795,7 +1906,37 @@ export default function App() {
       cancelled = true;
       unlisteners.forEach((u) => u());
     };
-  }, [applyMediaSafely, dispatchActionById, isAuxiliaryWindow, isTauri, pushLiveCard, showToast]);
+  }, [
+    applyMediaSafely,
+    applyMetricsSafely,
+    dispatchActionById,
+    handleResetTimer,
+    handleToggleTimer,
+    isAuxiliaryWindow,
+    isDockWindow,
+    isSettingsWindow,
+    isTauri,
+    pushLiveCard,
+    showToast,
+  ]);
+
+  // Seed initial metrics & media once in standalone Dock window, then rely solely on Rust/main events
+  useEffect(() => {
+    if (!isTauri || !isDockWindow) return;
+    bridge.getSystemMetrics().then(applyMetricsSafely).catch(() => {});
+    bridge
+      .getSmtcMedia()
+      .then((track) => {
+        if (track && track.title) applyMediaSafely(track);
+      })
+      .catch(() => {});
+  }, [applyMediaSafely, applyMetricsSafely, isDockWindow, isTauri]);
+
+  // Push timer, forecast & notes updates from main Island to standalone Dock window via events
+  useEffect(() => {
+    if (!isTauri || isAuxiliaryWindow || !loaded) return;
+    bridge.syncDockSnapshot({ timer, forecast, notes }).catch(() => {});
+  }, [forecast, isAuxiliaryWindow, isTauri, loaded, notes, timer]);
 
   // Dynamic keyboard shortcuts in Web preview & Escape closing
   useEffect(() => {
@@ -1859,7 +2000,9 @@ export default function App() {
   const panelWidth = 800;
   const panelHeight = 448;
   const collapsedWidth = activeCard
-    ? 470
+    ? activeCard.type === 'dragshift_done'
+      ? 510
+      : 470
     : activePillState === 'system_load'
       ? 460
       : activePillState === 'timer'
@@ -1919,7 +2062,7 @@ export default function App() {
   const handleCardMouseLeave = useCallback(() => setCardHovered(false), []);
 
   const handleCardAction = useCallback(
-    (card: LiveEventCard, secondary?: boolean) => {
+    (card: LiveEventCard, secondary?: boolean, actionKey?: 'open' | 'folder' | 'undo') => {
       if (card.type === 'reminder' && card.payload?.reminderId) {
         const rid = String(card.payload.reminderId);
         if (secondary) {
@@ -1949,6 +2092,35 @@ export default function App() {
         bridge.revealInFolder(filePath, folderPath).catch((err) => {
           showToast(err instanceof Error ? err.message : 'Не удалось открыть папку загрузок');
         });
+      } else if (card.type === 'dragshift_done') {
+        const outputPath = typeof card.payload?.outputPath === 'string' ? card.payload.outputPath : '';
+        const folderPath = typeof card.payload?.folderPath === 'string' ? card.payload.folderPath : undefined;
+        const createdPaths = Array.isArray(card.payload?.createdPaths)
+          ? card.payload.createdPaths.filter((p): p is string => typeof p === 'string')
+          : outputPath
+            ? [outputPath]
+            : [];
+
+        if (actionKey === 'undo') {
+          if (createdPaths.length > 0) {
+            bridge
+              .dragshiftUndo(createdPaths)
+              .then(() => {
+                showToast('Файл отправлен в корзину');
+              })
+              .catch((err) => {
+                showToast(err instanceof Error ? err.message : 'Не удалось отменить действие');
+              });
+          }
+        } else if (actionKey === 'folder' || secondary) {
+          bridge.revealInFolder(outputPath || undefined, folderPath).catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Не удалось открыть папку');
+          });
+        } else if (outputPath) {
+          bridge.dragshiftOpenFile(outputPath).catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Не удалось открыть файл');
+          });
+        }
       }
       setActiveCard(null);
     },
@@ -2061,6 +2233,12 @@ export default function App() {
     return (
       <BottomDock
         shortcuts={shortcuts}
+        controls={controls}
+        notes={notes}
+        timer={timer}
+        metrics={metrics}
+        media={media}
+        forecast={forecast}
         isLightTheme={isLightTheme}
         accentColor={settings.accentColor}
         standaloneWindow={true}
@@ -2454,9 +2632,27 @@ export default function App() {
       {!isTauri && (
         <BottomDock
           shortcuts={shortcuts}
+          controls={controls}
+          notes={notes}
+          timer={timer}
+          metrics={metrics}
+          media={media}
+          forecast={forecast}
           isLightTheme={isLightTheme}
           accentColor={settings.accentColor}
           onNotify={showToast}
+          onOpenTab={(tab) => {
+            setIslandHidden(false);
+            setExpanded(true);
+            setActiveTab(tab);
+          }}
+          onTimerToggle={handleToggleTimer}
+          onTimerReset={handleResetTimer}
+          onToggleWifi={() => updateControls({ wifiEnabled: !controls.wifiEnabled })}
+          onToggleBluetooth={() => updateControls({ bluetoothEnabled: !controls.bluetoothEnabled })}
+          onMediaPlayPause={() =>
+            setMedia((prev) => ({ ...prev, isPlaying: !prev.isPlaying }))
+          }
         />
       )}
 

@@ -25,6 +25,8 @@ import {
   Copy,
   ExternalLink,
   Disc3,
+  RotateCcw,
+  Wand2,
 } from 'lucide-react';
 import type {
   ActiveDownloadState,
@@ -60,7 +62,7 @@ interface CollapsedPillProps {
   onStopVoice: (cancel: boolean) => void;
   onStopScreenRecord: () => void;
   onDismissCard: (id: string) => void;
-  onCardAction: (card: LiveEventCard, secondary?: boolean) => void;
+  onCardAction: (card: LiveEventCard, secondary?: boolean, actionKey?: 'open' | 'folder' | 'undo') => void;
   onCardMouseEnter?: () => void;
   onCardMouseLeave?: () => void;
   onFilesDropped: (files: FileList) => void;
@@ -232,6 +234,7 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
               {activeCard.type === 'vpn_connected' && <ShieldCheck className="w-4 h-4" />}
               {activeCard.type === 'rain_warning' && <CloudRain className="w-4 h-4" />}
               {activeCard.type === 'color_picker' && <Pipette className="w-4 h-4" />}
+              {activeCard.type === 'dragshift_done' && <Wand2 className="w-4 h-4" />}
             </div>
           )}
 
@@ -287,7 +290,59 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
               </button>
             </>
           )}
-          {activeCard.secondaryLabel && activeCard.type !== 'screenshot' && (
+          {activeCard.type === 'dragshift_done' && (
+            <>
+              <button
+                type="button"
+                data-testid="dragshift-card-undo"
+                style={noDragStyle}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCardAction(activeCard, true, 'undo');
+                }}
+                aria-label="Отменить (в корзину)"
+                title="Отменить (в корзину)"
+                className="w-8 h-8 rounded-full bg-[#161922] hover:bg-[#EF4444]/20 text-[#FCA5A5] flex items-center justify-center cursor-pointer pointer-events-auto"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="dragshift-card-folder"
+                style={noDragStyle}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCardAction(activeCard, true, 'folder');
+                }}
+                aria-label="Открыть в папке"
+                title="Открыть в папке"
+                className="w-8 h-8 rounded-full bg-[#161922] hover:bg-[#1F2430] text-[#F2F5FB] flex items-center justify-center cursor-pointer pointer-events-auto"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="live-card-action"
+                style={noDragStyle}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCardAction(activeCard, false, 'open');
+                }}
+                aria-label="Открыть файл"
+                title="Открыть файл"
+                className="w-8 h-8 rounded-full bg-[#F2F5FB] text-[#08090C] flex items-center justify-center cursor-pointer hover:opacity-90 pointer-events-auto"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+          {activeCard.secondaryLabel && activeCard.type !== 'screenshot' && activeCard.type !== 'dragshift_done' && (
             <button
               type="button"
               style={noDragStyle}
@@ -302,7 +357,7 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
               {activeCard.secondaryLabel}
             </button>
           )}
-          {activeCard.actionLabel && activeCard.type !== 'screenshot' && (
+          {activeCard.actionLabel && activeCard.type !== 'screenshot' && activeCard.type !== 'dragshift_done' && (
             <button
               type="button"
               data-testid="live-card-action"
