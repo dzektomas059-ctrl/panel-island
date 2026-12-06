@@ -1,4 +1,6 @@
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::sync::{LazyLock, Mutex};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -712,7 +714,7 @@ unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
 #[cfg(windows)]
 pub fn register_console_ctrl_handler() {
     unsafe {
-        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), true);
+        let _ = SetConsoleCtrlHandler(Some(Some(console_ctrl_handler)), true);
     }
 }
 
