@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatThread,
   ClipboardItem,
+  DockWindowItem,
   InstalledAppItem,
   IslandSettings,
   LauncherShortcut,
@@ -441,6 +442,24 @@ export const bridge = {
     }
   },
 
+  async revealInFolder(filePath?: string, folderPath?: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('reveal_in_folder', {
+        path: filePath ?? null,
+        fallbackDir: folderPath ?? null,
+      });
+      return;
+    }
+    const res = await fetch('/api/system/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath: filePath ?? null, folderPath: folderPath ?? null }),
+    });
+    if (!res.ok) {
+      throw new Error('Не удалось открыть папку загрузок');
+    }
+  },
+
   async searchWeatherCities(q: string): Promise<WeatherCity[]> {
     if (isTauriRuntime()) {
       return tauriInvoke<WeatherCity[]>('search_weather_cities', { q });
@@ -723,6 +742,12 @@ export const bridge = {
     }
   },
 
+  async notifyDockReady(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('notify_dock_ready');
+    }
+  },
+
   async syncIslandWindowState(state: {
     expanded: boolean;
     modalOpen: boolean;
@@ -735,6 +760,33 @@ export const bridge = {
     if (isTauriRuntime()) {
       await tauriInvoke('sync_island_window_state', state);
     }
+  },
+
+  async syncDockWindowState(width: number, height: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('sync_dock_window_state', { width, height });
+    }
+  },
+
+  async getDockWindows(): Promise<DockWindowItem[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<DockWindowItem[]>('get_dock_windows');
+    }
+    const res = await fetch('/api/dock/windows');
+    if (!res.ok) return [];
+    return res.json();
+  },
+
+  async focusDockWindow(hwnd: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke('focus_dock_window', { hwnd });
+      return;
+    }
+    await fetch('/api/dock/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hwnd }),
+    });
   },
 
   async openLazySettingsWindow(section?: SettingsSectionId): Promise<void> {

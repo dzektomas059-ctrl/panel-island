@@ -77,6 +77,69 @@ pub fn launch_windows_target(target: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn reveal_path_in_explorer(
+    path: Option<&str>,
+    fallback_dir: Option<&str>,
+) -> Result<(), String> {
+    let cleaned_file = path
+        .map(|s| s.trim().trim_matches('"').trim())
+        .filter(|s| !s.is_empty());
+    let cleaned_dir = fallback_dir
+        .map(|s| s.trim().trim_matches('"').trim())
+        .filter(|s| !s.is_empty());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::path::Path;
+
+        if let Some(file_str) = cleaned_file {
+            let p = Path::new(file_str);
+            if p.is_file() {
+                let sanitized = file_str.replace('"', "");
+                return std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{sanitized}\""))
+                    .creation_flags(0x0800_0000)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+            }
+            if p.is_dir() {
+                return launch_windows_target(file_str);
+            }
+            if let Some(parent) = p.parent() {
+                if parent.is_dir() {
+                    return launch_windows_target(&parent.to_string_lossy());
+                }
+            }
+        }
+
+        if let Some(dir_str) = cleaned_dir {
+            let dp = Path::new(dir_str);
+            if dp.is_dir() {
+                return launch_windows_target(dir_str);
+            }
+        }
+
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let dl = Path::new(&profile).join("Downloads");
+            if dl.is_dir() {
+                return launch_windows_target(&dl.to_string_lossy());
+            }
+            let home = Path::new(&profile);
+            if home.is_dir() {
+                return launch_windows_target(&home.to_string_lossy());
+            }
+        }
+        return Err("Файл и папка загрузок не найдены".into());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cleaned_file, cleaned_dir);
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 pub fn extract_icon_data_url(path: &str) -> Option<String> {
     use base64::Engine;

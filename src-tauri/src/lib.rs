@@ -22,10 +22,20 @@ use tauri::{
 
 const FIXED_OVERLAY_W: i32 = 930;
 const FIXED_OVERLAY_H: i32 = 510;
+const DOCK_OVERLAY_W: i32 = 1040;
+const DOCK_OVERLAY_H: i32 = 88;
 #[cfg(windows)]
 const WEBVIEW2_BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 #[cfg(windows)]
 const WEBVIEW2_BROWSER_ARGS_NO_GPU: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing";
+
+struct TaskbarRestoreGuard;
+
+impl Drop for TaskbarRestoreGuard {
+    fn drop(&mut self) {
+        win32_overlay::restore_windows_taskbars(true);
+    }
+}
 
 #[cfg(windows)]
 fn build_webview2_args(gpu_accel: bool) -> &'static str {
@@ -47,6 +57,8 @@ struct OverlayHitState {
     collapsed_width: f64,
     collapsed_height: f64,
     scale_pct: f64,
+    dock_width: f64,
+    dock_height: f64,
     hide_in_fullscreen: bool,
     peek_over_fullscreen: bool,
 }
@@ -63,6 +75,8 @@ impl Default for OverlayHitState {
             collapsed_width: 240.0,
             collapsed_height: 42.0,
             scale_pct: 100.0,
+            dock_width: 280.0,
+            dock_height: 60.0,
             hide_in_fullscreen: true,
             peek_over_fullscreen: false,
         }
@@ -83,6 +97,7 @@ struct AppState {
     visibility_gen: Arc<AtomicU64>,
     window_size_gen: Arc<AtomicU64>,
     window_ready_shown: Arc<AtomicBool>,
+    dock_ready_shown: Arc<AtomicBool>,
     smtc_notify: Arc<tokio::sync::Notify>,
     clipboard_ignored_apps: Arc<tokio::sync::RwLock<Vec<String>>>,
     hotkey_statuses: Arc<Mutex<Vec<Value>>>,
@@ -614,9 +629,11 @@ async fn update_settings(
     if let Some(show) = patch.get("showInCaptures").and_then(|v| v.as_bool()) {
         let app_main = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_main.get_webview_window("main") {
-                if let Ok(hwnd) = win.hwnd() {
-                    win32_overlay::set_capture_visibility(hwnd.0 as isize, show);
+            for label in ["main", "dock"] {
+                if let Some(win) = app_main.get_webview_window(label) {
+                    if let Ok(hwnd) = win.hwnd() {
+                        win32_overlay::set_capture_visibility(hwnd.0 as isize, show);
+                    }
                 }
             }
         });
@@ -1157,9 +1174,13 @@ async fn list_installed_apps(
 }
 
 #[tauri::command]
-async fn add_launcher_shortcut(state: State<'_, AppState>, shortcut: Value) -> Result<Value, String> {
+async fn add_launcher_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shortcut: Value,
+) -> Result<Value, String> {
     let storage = state.storage.clone();
-    run_blocking_timeout(2000, move || {
+    let (item, list) = run_blocking_timeout(2000, move || {
         let mut list = load_kv_json(&storage, "shortcuts_json", json!([]));
         let mut item = shortcut;
         if let Some(obj) = item.as_object_mut() {
@@ -1181,22 +1202,31 @@ async fn add_launcher_shortcut(state: State<'_, AppState>, shortcut: Value) -> R
             arr.push(item.clone());
         }
         storage.set_kv("shortcuts_json", &list.to_string())?;
-        Ok(item)
+        Ok((item, list))
     })
-    .await
+    .await?;
+    let _ = app.emit("island://shortcuts-updated", &list);
+    Ok(item)
 }
 
 #[tauri::command]
-async fn delete_launcher_shortcut(state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn delete_launcher_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
     let storage = state.storage.clone();
-    run_blocking_timeout(1500, move || {
+    let list = run_blocking_timeout(1500, move || {
         let mut list = load_kv_json(&storage, "shortcuts_json", json!([]));
         if let Some(arr) = list.as_array_mut() {
             arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
         }
-        storage.set_kv("shortcuts_json", &list.to_string())
+        storage.set_kv("shortcuts_json", &list.to_string())?;
+        Ok(list)
     })
-    .await
+    .await?;
+    let _ = app.emit("island://shortcuts-updated", &list);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1425,6 +1455,44 @@ async fn notify_island_ready(app: AppHandle, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
+async fn notify_dock_ready(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.dock_ready_shown.store(true, Ordering::SeqCst);
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_c.get_webview_window("dock") {
+            show_main_overlay_non_activating(&win);
+            if let Ok(hwnd) = win.hwnd() {
+                win32_overlay::position_dock_window(hwnd.0 as isize, DOCK_OVERLAY_W, DOCK_OVERLAY_H);
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn sync_dock_window_state(
+    state: State<'_, AppState>,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if let Ok(mut ov) = state.overlay.lock() {
+        ov.dock_width = width.clamp(120.0, DOCK_OVERLAY_W as f64);
+        ov.dock_height = height.clamp(40.0, DOCK_OVERLAY_H as f64);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_dock_windows() -> Result<Vec<win32_overlay::DockWindowInfo>, String> {
+    run_blocking_timeout(1500, || Ok(win32_overlay::enumerate_open_windows())).await
+}
+
+#[tauri::command]
+async fn focus_dock_window(hwnd: isize) -> Result<(), String> {
+    run_blocking_timeout(1500, move || win32_overlay::focus_or_minimize_window(hwnd)).await
+}
+
+#[tauri::command]
 async fn set_selection_fullscreen(app: AppHandle, state: State<'_, AppState>, active: bool) -> Result<Value, String> {
     let ov_snapshot = if let Ok(mut ov) = state.overlay.lock() {
         ov.selection_active = active;
@@ -1620,9 +1688,11 @@ async fn set_window_focus_mode(app: AppHandle, allow_input: bool) -> Result<(), 
 async fn set_capture_visibility(app: AppHandle, show_in_captures: bool) -> Result<(), String> {
     let app_c = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(win) = app_c.get_webview_window("main") {
-            if let Ok(hwnd) = win.hwnd() {
-                win32_overlay::set_capture_visibility(hwnd.0 as isize, show_in_captures);
+        for label in ["main", "dock"] {
+            if let Some(win) = app_c.get_webview_window(label) {
+                if let Ok(hwnd) = win.hwnd() {
+                    win32_overlay::set_capture_visibility(hwnd.0 as isize, show_in_captures);
+                }
             }
         }
     });
@@ -1718,6 +1788,56 @@ async fn launch_target(target: String) -> Result<(), String> {
     run_blocking_timeout(1500, move || hotkeys_ai::launch_windows_target(&target)).await
 }
 
+#[tauri::command]
+async fn reveal_in_folder(
+    path: Option<String>,
+    fallback_dir: Option<String>,
+) -> Result<(), String> {
+    run_blocking_timeout(1500, move || {
+        hotkeys_ai::reveal_path_in_explorer(path.as_deref(), fallback_dir.as_deref())
+    })
+    .await
+}
+
+fn ensure_dock_window_created(app: &AppHandle, show_in_captures: bool) {
+    if let Some(dock_win) = app.get_webview_window("dock") {
+        let _ = dock_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        if let Ok(hwnd) = dock_win.hwnd() {
+            let raw = hwnd.0 as isize;
+            win32_overlay::apply_overlay_window_styles(raw);
+            win32_overlay::set_capture_visibility(raw, show_in_captures);
+            win32_overlay::position_dock_window(raw, DOCK_OVERLAY_W, DOCK_OVERLAY_H);
+        }
+        return;
+    }
+    if let Ok(dock_win) = WebviewWindowBuilder::new(
+        app,
+        "dock",
+        WebviewUrl::App("index.html?window=dock".into()),
+    )
+    .title("Island Dock")
+    .inner_size(DOCK_OVERLAY_W as f64, DOCK_OVERLAY_H as f64)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .shadow(false)
+    .visible(false)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
+    .build()
+    {
+        let _ = dock_win.set_ignore_cursor_events(true);
+        if let Ok(hwnd) = dock_win.hwnd() {
+            let raw = hwnd.0 as isize;
+            win32_overlay::apply_overlay_window_styles(raw);
+            win32_overlay::set_capture_visibility(raw, show_in_captures);
+            win32_overlay::position_dock_window(raw, DOCK_OVERLAY_W, DOCK_OVERLAY_H);
+        }
+    }
+}
+
 fn ensure_settings_window_created(app: &AppHandle, section: &str, visible: bool) {
     if let Some(win) = app.get_webview_window("settings") {
         if visible {
@@ -1764,6 +1884,7 @@ async fn close_settings_window(app: AppHandle) -> Result<(), String> {
 }
 
 fn cleanup_overlay_on_exit(app: &AppHandle) {
+    win32_overlay::restore_windows_taskbars(true);
     let wp = app.state::<AppState>().wallpaper.clone();
     wallpaper::destroy_live_wallpaper_blocking_on_exit(app, &wp);
     let app_c = app.clone();
@@ -1778,6 +1899,7 @@ fn cleanup_overlay_on_exit(app: &AppHandle) {
 
 #[tauri::command]
 async fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    win32_overlay::restore_windows_taskbars(true);
     wallpaper::destroy_live_wallpaper_async_on_exit(&app, &state.wallpaper).await;
     cleanup_overlay_on_exit(&app);
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
@@ -2010,8 +2132,11 @@ async fn stop_live_wallpaper(app: AppHandle, state: State<'_, AppState>) -> Resu
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::panic::set_hook(Box::new(|info| {
+        win32_overlay::restore_windows_taskbars(true);
         storage::log_diag(&format!("PANIC: {info}"));
     }));
+    win32_overlay::register_console_ctrl_handler();
+    let _taskbar_guard = TaskbarRestoreGuard;
 
     let store = match storage::AppStorage::open() {
         Ok(s) => Arc::new(s),
@@ -2064,6 +2189,7 @@ pub fn run() {
     let visibility_gen = Arc::new(AtomicU64::new(0));
     let window_size_gen = Arc::new(AtomicU64::new(0));
     let window_ready_shown = Arc::new(AtomicBool::new(false));
+    let dock_ready_shown = Arc::new(AtomicBool::new(false));
     let smtc_notify = Arc::new(tokio::sync::Notify::new());
     let clipboard_ignored_apps = Arc::new(tokio::sync::RwLock::new(initial_ignored_apps));
     let hotkey_statuses = Arc::new(Mutex::new(Vec::new()));
@@ -2071,7 +2197,7 @@ pub fn run() {
         store.data_dir.join("wallpaper_thumbs"),
     ));
 
-    match tauri::Builder::default()
+    let app_build = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
             storage: store.clone(),
@@ -2087,6 +2213,7 @@ pub fn run() {
             visibility_gen: visibility_gen.clone(),
             window_size_gen: window_size_gen.clone(),
             window_ready_shown: window_ready_shown.clone(),
+            dock_ready_shown: dock_ready_shown.clone(),
             smtc_notify: smtc_notify.clone(),
             clipboard_ignored_apps: clipboard_ignored_apps.clone(),
             hotkey_statuses: hotkey_statuses.clone(),
@@ -2104,6 +2231,7 @@ pub fn run() {
                     tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
                 )
             {
+                win32_overlay::restore_windows_taskbars(true);
                 let wp = window.app_handle().state::<AppState>().wallpaper.clone();
                 wallpaper::destroy_live_wallpaper_on_main_thread(window.app_handle(), &wp);
             }
@@ -2139,22 +2267,39 @@ pub fn run() {
                 }
             }
 
-            // Safety fallback: show main window after 1200ms if frontend ready notification hasn't arrived yet
+            // Hide standard Windows taskbars and initialize the compact Bottom Dock Island window
+            win32_overlay::hide_windows_taskbars();
+            ensure_dock_window_created(app.handle(), show_in_captures);
+
+            // Safety fallback: show main and dock windows after 1200ms if frontend ready hasn't arrived yet
             {
                 let fallback_app = app.handle().clone();
                 let fallback_ready = window_ready_shown.clone();
+                let fallback_dock_ready = dock_ready_shown.clone();
                 let fallback_ov = overlay.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-                    if fallback_ready.swap(true, Ordering::SeqCst) {
-                        return;
-                    }
                     let hidden = fallback_ov.lock().map(|ov| ov.island_hidden).unwrap_or(false);
-                    if !hidden {
+                    if !fallback_ready.swap(true, Ordering::SeqCst) && !hidden {
                         let app_m = fallback_app.clone();
                         let _ = fallback_app.run_on_main_thread(move || {
                             if let Some(win) = app_m.get_webview_window("main") {
                                 show_main_overlay_non_activating(&win);
+                            }
+                        });
+                    }
+                    if !fallback_dock_ready.swap(true, Ordering::SeqCst) {
+                        let app_d = fallback_app.clone();
+                        let _ = fallback_app.run_on_main_thread(move || {
+                            if let Some(dock_win) = app_d.get_webview_window("dock") {
+                                show_main_overlay_non_activating(&dock_win);
+                                if let Ok(hwnd) = dock_win.hwnd() {
+                                    win32_overlay::position_dock_window(
+                                        hwnd.0 as isize,
+                                        DOCK_OVERLAY_W,
+                                        DOCK_OVERLAY_H,
+                                    );
+                                }
                             }
                         });
                     }
@@ -2321,7 +2466,9 @@ pub fn run() {
                 let hit_wp = wallpaper_state.clone();
                 std::thread::spawn(move || {
                     let mut last_ignore: Option<bool> = Some(true);
+                    let mut last_dock_ignore: Option<bool> = Some(true);
                     let mut hidden_by_fs = false;
+                    let mut dock_hidden_by_fs = false;
                     let mut is_fs_cached = false;
                     let mut last_fs_check: Option<std::time::Instant> = None;
                     let mut top_edge_since: Option<std::time::Instant> = None;
@@ -2364,6 +2511,60 @@ pub fn run() {
                                     &hit_wp,
                                     ov.hide_in_fullscreen && is_fs_cached,
                                 );
+                            }
+                        }
+
+                        // Hide/restore bottom dock during exclusive fullscreen
+                        let dock_should_hide_fs = ov.hide_in_fullscreen && is_fs_cached;
+                        if dock_should_hide_fs != dock_hidden_by_fs {
+                            let app_d = hit_app.clone();
+                            let _ = hit_app.run_on_main_thread(move || {
+                                if let Some(dwin) = app_d.get_webview_window("dock") {
+                                    if dock_should_hide_fs {
+                                        hide_main_overlay(&dwin);
+                                    } else {
+                                        show_main_overlay_non_activating(&dwin);
+                                    }
+                                }
+                            });
+                            dock_hidden_by_fs = dock_should_hide_fs;
+                        }
+
+                        // Hit-test Bottom Dock overlay window
+                        if !dock_hidden_by_fs {
+                            if let Some(dock_win) = hit_app.get_webview_window("dock") {
+                                if let Ok(dock_hwnd) = dock_win.hwnd() {
+                                    let dock_raw = dock_hwnd.0 as isize;
+                                    if let Some((cx, cy, wx, wy, w_px, h_px, scale)) =
+                                        win32_overlay::get_cursor_and_window_rect(dock_raw)
+                                    {
+                                        let sc = scale.max(1.0);
+                                        let local_x = (cx - wx) as f64 / sc;
+                                        let local_y = (cy - wy) as f64 / sc;
+                                        let win_w = (w_px as f64) / sc;
+                                        let win_h = (h_px as f64) / sc;
+                                        let dock_cx = win_w / 2.0;
+                                        let inside_dock = (local_x - dock_cx).abs()
+                                            <= (ov.dock_width / 2.0 + 10.0)
+                                            && local_y >= (win_h - ov.dock_height - 10.0)
+                                            && local_y <= (win_h + 4.0);
+                                        let dock_ignore = !inside_dock;
+                                        if Some(dock_ignore) != last_dock_ignore {
+                                            let app_d = hit_app.clone();
+                                            let _ = hit_app.run_on_main_thread(move || {
+                                                if let Some(dwin) = app_d.get_webview_window("dock") {
+                                                    let _ = dwin.set_ignore_cursor_events(dock_ignore);
+                                                    if let Ok(dh) = dwin.hwnd() {
+                                                        win32_overlay::ensure_overlay_topmost_toolwindow(
+                                                            dh.0 as isize,
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                            last_dock_ignore = Some(dock_ignore);
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -2508,8 +2709,8 @@ pub fn run() {
                                     && local_y <= max_h;
                                 !inside
                             } else if ov.has_live_card {
-                                let half_w = (ov.collapsed_width.max(360.0) / 2.0 + 10.0) * factor;
-                                let max_h = (ov.collapsed_height + 18.0) * factor;
+                                let half_w = (ov.collapsed_width.max(470.0) / 2.0 + 22.0) * factor;
+                                let max_h = (ov.collapsed_height + 24.0) * factor;
                                 let inside = (local_x - center_x).abs() <= half_w
                                     && local_y >= -2.0
                                     && local_y <= max_h;
@@ -2601,19 +2802,35 @@ pub fn run() {
                 if let Ok(profile) = std::env::var("USERPROFILE") {
                     let dl_dir = std::path::PathBuf::from(profile).join("Downloads");
                     if dl_dir.exists() {
+                        let folder_str = wallpaper::normalize_os_path_string(&dl_dir);
                         std::thread::spawn(move || {
                             use notify::{RecursiveMode, Watcher};
+                            use std::collections::HashMap;
                             let dl_app_cb = dl_app.clone();
+                            let recent_done: Mutex<HashMap<String, std::time::Instant>> =
+                                Mutex::new(HashMap::new());
                             let mut watcher = match notify::recommended_watcher(
                                 move |res: Result<notify::Event, notify::Error>| {
                                     if let Ok(ev) = res {
                                         for p in ev.paths {
                                             let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue; };
                                             let lower = name.to_lowercase();
+                                            if lower == "desktop.ini"
+                                                || lower == "thumbs.db"
+                                                || lower == ".ds_store"
+                                                || lower.starts_with('.')
+                                            {
+                                                continue;
+                                            }
                                             let in_progress = lower.ends_with(".crdownload")
                                                 || lower.ends_with(".part")
-                                                || lower.ends_with(".tmp");
-                                            let size_mb = std::fs::metadata(&p)
+                                                || lower.ends_with(".tmp")
+                                                || lower.ends_with(".opdownload")
+                                                || lower.ends_with(".download");
+                                            let full_path = wallpaper::normalize_os_path_string(&p);
+                                            let meta = std::fs::metadata(&p).ok();
+                                            let is_file = meta.as_ref().map(|m| m.is_file()).unwrap_or(false);
+                                            let size_mb = meta
                                                 .map(|m| (m.len() as f64) / 1_048_576.0)
                                                 .unwrap_or(0.0);
                                             if in_progress {
@@ -2622,19 +2839,45 @@ pub fn run() {
                                                     json!({
                                                         "active": true,
                                                         "fileName": name,
+                                                        "filePath": full_path,
+                                                        "folderPath": folder_str,
                                                         "downloadedMb": size_mb,
                                                         "totalMb": (size_mb + 2.0).max(1.0),
                                                         "speedMbps": 4.2,
                                                         "progressPct": 60
                                                     }),
                                                 );
-                                            } else if matches!(ev.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(_)) {
+                                            } else if is_file
+                                                && matches!(
+                                                    ev.kind,
+                                                    notify::EventKind::Create(_) | notify::EventKind::Modify(_)
+                                                )
+                                            {
+                                                let dedup_key = full_path.to_lowercase();
+                                                let mut skip = false;
+                                                if let Ok(mut map) = recent_done.lock() {
+                                                    let now = std::time::Instant::now();
+                                                    map.retain(|_, ts| now.duration_since(*ts).as_millis() < 10_000);
+                                                    if let Some(prev) = map.get(&dedup_key) {
+                                                        if now.duration_since(*prev).as_millis() < 2500 {
+                                                            skip = true;
+                                                        }
+                                                    }
+                                                    if !skip {
+                                                        map.insert(dedup_key, now);
+                                                    }
+                                                }
+                                                if skip {
+                                                    continue;
+                                                }
                                                 let _ = dl_app_cb.emit(
                                                     "island://download-state",
                                                     json!({
                                                         "active": false,
                                                         "completed": true,
                                                         "fileName": name,
+                                                        "filePath": full_path,
+                                                        "folderPath": folder_str,
                                                         "downloadedMb": size_mb,
                                                         "totalMb": size_mb,
                                                         "speedMbps": 0.0,
@@ -2778,7 +3021,11 @@ pub fn run() {
             pick_screen_color,
             set_selection_fullscreen,
             notify_island_ready,
+            notify_dock_ready,
             sync_island_window_state,
+            sync_dock_window_state,
+            get_dock_windows,
+            focus_dock_window,
             get_hotkey_statuses,
             set_island_hidden,
             get_system_metrics,
@@ -2795,6 +3042,7 @@ pub fn run() {
             save_secret_key,
             delete_secret_key,
             launch_target,
+            reveal_in_folder,
             open_settings_window,
             close_settings_window,
             quit_app,
@@ -2805,11 +3053,22 @@ pub fn run() {
             apply_wallpaper,
             stop_live_wallpaper,
         ])
-        .run(tauri::generate_context!())
-    {
-        Ok(_) => {}
+        .build(tauri::generate_context!());
+
+    match app_build {
+        Ok(app) => {
+            app.run(|_app_handle, event| {
+                if matches!(
+                    event,
+                    tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+                ) {
+                    win32_overlay::restore_windows_taskbars(true);
+                }
+            });
+        }
         Err(err) => {
-            storage::log_diag(&format!("Error running Island Tauri application: {err}"));
+            win32_overlay::restore_windows_taskbars(true);
+            storage::log_diag(&format!("Error building Island Tauri application: {err}"));
         }
     }
 }

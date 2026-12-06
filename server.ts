@@ -489,6 +489,12 @@ async function startServer() {
     }
   };
 
+  wss.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code !== 'EADDRINUSE') {
+      console.warn('WebSocketServer error:', err.message);
+    }
+  });
+
   wss.on('connection', (ws) => {
     ws.send(JSON.stringify({ type: 'hello', token: activePhoneToken }));
   });
@@ -1830,23 +1836,136 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Web preview fallback for revealing downloaded files & inspecting dock windows
+  const webDockWindows = [
+    {
+      hwnd: 1001,
+      pid: 4120,
+      title: 'Windows Terminal',
+      exeName: 'WindowsTerminal.exe',
+      exePath: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal\\WindowsTerminal.exe',
+      isActive: true,
+      isMinimized: false,
+    },
+    {
+      hwnd: 1002,
+      pid: 6240,
+      title: 'Проводник — Загрузки',
+      exeName: 'explorer.exe',
+      exePath: 'C:\\Windows\\explorer.exe',
+      isActive: false,
+      isMinimized: false,
+    },
+    {
+      hwnd: 1003,
+      pid: 7890,
+      title: 'Visual Studio Code',
+      exeName: 'Code.exe',
+      exePath: 'C:\\Users\\User\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
+      isActive: false,
+      isMinimized: true,
+    },
+  ];
+
+  app.get('/api/dock/windows', (_req, res) => {
+    res.json(webDockWindows);
+  });
+
+  app.post('/api/dock/action', (req, res) => {
+    const hwnd = Number(req.body?.hwnd);
+    const target = webDockWindows.find((w) => w.hwnd === hwnd);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'Window not found' });
+      return;
+    }
+    if (target.isActive && !target.isMinimized) {
+      target.isActive = false;
+      target.isMinimized = true;
+    } else {
+      for (const w of webDockWindows) {
+        w.isActive = w.hwnd === hwnd;
+      }
+      target.isMinimized = false;
+    }
+    res.json({ ok: true, windows: webDockWindows });
+  });
+
+  app.post('/api/system/reveal', (req, res) => {
+    const filePath = typeof req.body?.filePath === 'string' ? req.body.filePath : null;
+    const folderPath = typeof req.body?.folderPath === 'string' ? req.body.folderPath : null;
+    res.json({
+      ok: true,
+      filePath,
+      folderPath: folderPath || path.join(os.homedir(), 'Downloads'),
+    });
+  });
+
   // Mount Vite or static dist
+  let vite: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist'))) {
     app.use(express.static(path.resolve(process.cwd(), 'dist')));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(process.cwd(), 'dist/index.html'));
     });
   } else {
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+    vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Island server listening on http://localhost:${PORT}`);
-  });
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    for (const res of sseClients) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    }
+    sseClients.clear();
+    wss.close();
+    server.close(() => {
+      Promise.resolve(vite?.close())
+        .catch(() => {})
+        .finally(() => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          process.exit(0);
+        });
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+
+  const listenWithRetry = (retriesLeft = 5): void => {
+    const onError = (err: NodeJS.ErrnoException) => {
+      server.off('listening', onListening);
+      if (err.code === 'EADDRINUSE' && retriesLeft > 0) {
+        setTimeout(() => listenWithRetry(retriesLeft - 1), 400);
+        return;
+      }
+      console.error('Server listen error:', err);
+      process.exit(1);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      console.log(`Island server listening on http://localhost:${PORT}`);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(PORT, '0.0.0.0');
+  };
+
+  listenWithRetry();
 }
 
 startServer().catch((err) => {

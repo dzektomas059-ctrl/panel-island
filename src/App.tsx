@@ -56,6 +56,7 @@ import { CommandBar } from './components/CommandBar';
 import { ScreenOverlay } from './components/ScreenOverlay';
 import { WallpaperOverlay } from './components/WallpaperOverlay';
 import { SettingsModal } from './components/SettingsModal';
+import { BottomDock } from './components/BottomDock';
 
 const DEFAULT_MEDIA: MediaTrackState = {
   id: 'track-idle',
@@ -246,6 +247,9 @@ export default function App() {
   const isTauri = isTauriRuntime();
   const isSettingsWindow =
     typeof window !== 'undefined' && window.location.search.includes('window=settings');
+  const isDockWindow =
+    typeof window !== 'undefined' && window.location.search.includes('window=dock');
+  const isAuxiliaryWindow = isSettingsWindow || isDockWindow;
   const initialSectionParam =
     typeof window !== 'undefined'
       ? ((new URLSearchParams(window.location.search).get('section') as SettingsSectionId | null) || 'general')
@@ -467,7 +471,11 @@ export default function App() {
     const fireReady = () => {
       if (!readyNotifiedRef.current) {
         readyNotifiedRef.current = true;
-        bridge.notifyIslandReady().catch(() => {});
+        if (isDockWindow) {
+          bridge.notifyDockReady().catch(() => {});
+        } else {
+          bridge.notifyIslandReady().catch(() => {});
+        }
       }
     };
     const safetyTimer = window.setTimeout(fireReady, 50);
@@ -479,7 +487,7 @@ export default function App() {
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [isSettingsWindow, isTauri, loaded]);
+  }, [isDockWindow, isSettingsWindow, isTauri, loaded]);
 
   const applyMetricsSafely = useCallback((next: SystemMetrics) => {
     if (isAnimatingRef.current) {
@@ -622,14 +630,14 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!isSettingsWindow && activeCity) {
+    if (!isAuxiliaryWindow && activeCity) {
       refreshWeather(activeCity);
     }
-  }, [activeCity?.id, isSettingsWindow]);
+  }, [activeCity?.id, isAuxiliaryWindow]);
 
   // Poll real Windows SMTC media session + Sutemi Music fallback every 500ms in Tauri
   const refreshSmtcNow = useCallback(() => {
-    if (!isTauri || isSettingsWindow || stateRefs.current.islandHidden) return;
+    if (!isTauri || isAuxiliaryWindow || stateRefs.current.islandHidden) return;
     Promise.all([bridge.getSmtcMedia(), bridge.getSmtcSessions()])
       .then(([activeTrack, sessions]) => {
         const sessionList = Array.isArray(sessions) ? sessions : [];
@@ -637,7 +645,7 @@ export default function App() {
         applyMediaSafely(nextTrack, sessionList);
       })
       .catch(() => {});
-  }, [applyMediaSafely, isSettingsWindow, isTauri]);
+  }, [applyMediaSafely, isAuxiliaryWindow, isTauri]);
 
   const switchMediaSession = useCallback(() => {
     if (!isTauri) return;
@@ -661,17 +669,17 @@ export default function App() {
   }, [applyMediaSafely, isTauri, media.id, mediaSessions, refreshSmtcNow]);
 
   useEffect(() => {
-    if (!isTauri || isSettingsWindow) return;
+    if (!isTauri || isAuxiliaryWindow) return;
     refreshSmtcNow();
     const id = window.setInterval(refreshSmtcNow, 3800);
     return () => {
       window.clearInterval(id);
     };
-  }, [isSettingsWindow, isTauri, refreshSmtcNow]);
+  }, [isAuxiliaryWindow, isTauri, refreshSmtcNow]);
 
   // Smart metrics polling: ONLY when Controls tab is open OR system_load / privacy pill needs updates
   useEffect(() => {
-    if (!settings || isSettingsWindow || islandHidden) return;
+    if (!settings || isAuxiliaryWindow || islandHidden) return;
     const needsMetrics =
       (expanded && activeTab === 'controls') ||
       (!expanded && (settings.liveEvents.system_load || settings.liveEvents.privacy_mic_cam));
@@ -689,7 +697,7 @@ export default function App() {
     islandHidden,
     settings?.liveEvents.system_load,
     settings?.liveEvents.privacy_mic_cam,
-    isSettingsWindow,
+    isAuxiliaryWindow,
     applyMetricsSafely,
   ]);
 
@@ -700,7 +708,7 @@ export default function App() {
 
   // Refresh live Windows/OS controls and Core Audio mixer state when opening Controls or Home tab (4s TTL cache)
   useEffect(() => {
-    if (!loaded || isSettingsWindow || !expanded) return;
+    if (!loaded || isAuxiliaryWindow || !expanded) return;
     const now = Date.now();
     if (activeTab === 'controls') {
       if (now - lastControlsFetchRef.current < 4000) return;
@@ -723,13 +731,13 @@ export default function App() {
         })
         .catch(() => {});
     }
-  }, [activeTab, expanded, isSettingsWindow, loaded]);
+  }, [activeTab, expanded, isAuxiliaryWindow, loaded]);
 
   // Unified global cursor hit-testing (DOM + Tauri Win32 cursor-move):
   // - Tight collapsed bounds + 105ms hover-intent dwell (instant open on click)
   // - Generous expanded hysteresis (22px buffer + 240ms leave delay) so edge sweeps never flicker
   useEffect(() => {
-    if (isSettingsWindow) return;
+    if (isAuxiliaryWindow) return;
     const clearHoverOpen = () => {
       if (hoverOpenTimerRef.current !== null) {
         window.clearTimeout(hoverOpenTimerRef.current);
@@ -856,6 +864,9 @@ export default function App() {
 
       if (insideBody) {
         clearCloseTimer();
+        if (st.hasActiveCard) {
+          clearHoverOpen();
+        }
         if (
           shouldHoverOpenIsland({
             insideBody: true,
@@ -952,7 +963,7 @@ export default function App() {
       window.removeEventListener('mousedown', onWindowMouseDown);
       window.removeEventListener('resize', onResize);
     };
-  }, [isSettingsWindow]);
+  }, [isAuxiliaryWindow]);
 
   useEffect(() => {
     if (!settings?.autoHide) {
@@ -966,7 +977,7 @@ export default function App() {
 
   // SSE listener for Phone Share live updates in Web preview
   useEffect(() => {
-    if (isTauri || isSettingsWindow) return;
+    if (isTauri || isAuxiliaryWindow) return;
     const es = new EventSource('/api/phone/events');
     es.onmessage = (ev) => {
       try {
@@ -987,11 +998,11 @@ export default function App() {
       }
     };
     return () => es.close();
-  }, [isTauri, isSettingsWindow, showToast]);
+  }, [isAuxiliaryWindow, isTauri, showToast]);
 
   // Timer completion alarm (isolated from per-second App re-renders)
   useEffect(() => {
-    if (!timer.running || isSettingsWindow) return;
+    if (!timer.running || isAuxiliaryWindow) return;
     const targetEndMs = timer.endTimeMs ?? Date.now() + timer.remainingSec * 1000;
     const delayMs = Math.max(0, targetEndMs - Date.now());
     const id = window.setTimeout(() => {
@@ -1006,11 +1017,11 @@ export default function App() {
       setTimer((prev) => ({ ...prev, running: false, remainingSec: 0, endTimeMs: null }));
     }, delayMs);
     return () => window.clearTimeout(id);
-  }, [timer.running, timer.endTimeMs, timer.label, timer.totalSec, timer.remainingSec, isSettingsWindow, pushLiveCard]);
+  }, [timer.running, timer.endTimeMs, timer.label, timer.totalSec, timer.remainingSec, isAuxiliaryWindow, pushLiveCard]);
 
   // Check due reminders every 15s
   useEffect(() => {
-    if (isSettingsWindow) return;
+    if (isAuxiliaryWindow) return;
     const id = window.setInterval(() => {
       const now = Date.now();
       const due = reminders.find(
@@ -1033,7 +1044,7 @@ export default function App() {
       }
     }, 15_000);
     return () => window.clearInterval(id);
-  }, [reminders, activeCard, isSettingsWindow, pushLiveCard]);
+  }, [reminders, activeCard, isAuxiliaryWindow, pushLiveCard]);
 
   // Handlers
   const updateSettings = useCallback(
@@ -1647,6 +1658,11 @@ export default function App() {
               hotkeys: mergeMissingHotkeys(next.hotkeys, FALLBACK_SETTINGS.hotkeys),
             });
           }),
+          reg<LauncherShortcut[]>('island://shortcuts-updated', (nextShortcuts) => {
+            if (Array.isArray(nextShortcuts)) {
+              setShortcuts(nextShortcuts);
+            }
+          }),
           reg<SystemControlsState>('island://controls-updated', (nextControls) => {
             if (nextControls && typeof nextControls.windowsDarkTheme === 'boolean') {
               setControls(nextControls);
@@ -1658,12 +1674,12 @@ export default function App() {
             }
           }),
           reg<ClipboardItem>('island://clipboard-added', (item) => {
-            if (!isSettingsWindow) {
+            if (!isAuxiliaryWindow) {
               setClipboard((prev) => mergeUniqueById([item], prev));
             }
           }),
           reg<{ source?: string; items?: ShelfItem[] }>('island://shelf-added', (payload) => {
-            if (!isSettingsWindow && Array.isArray(payload?.items)) {
+            if (!isAuxiliaryWindow && Array.isArray(payload?.items)) {
               setShelf((prev) => mergeUniqueById(payload.items!, prev));
               if (payload.source === 'phone') {
                 showToast(`Получено файлов с телефона: ${payload.items.length}`);
@@ -1673,17 +1689,19 @@ export default function App() {
             }
           }),
           reg<ClipboardItem>('island://phone-clipboard', (item) => {
-            if (!isSettingsWindow && item) {
+            if (!isAuxiliaryWindow && item) {
               setClipboard((prev) => mergeUniqueById([item], prev));
               showToast('Текст с телефона добавлен в буфер');
             }
           }),
           reg<ActiveDownloadState & { completed?: boolean }>('island://download-state', (st) => {
-            if (isSettingsWindow || !st) return;
+            if (isAuxiliaryWindow || !st) return;
             if (st.completed) {
               setDownload({
                 active: false,
                 fileName: '',
+                filePath: undefined,
+                folderPath: undefined,
                 downloadedMb: 0,
                 totalMb: 0,
                 speedMbps: 0,
@@ -1694,12 +1712,18 @@ export default function App() {
                 title: st.fileName,
                 subtitle: `Загрузка завершена · ${st.totalMb.toFixed(1)} МБ`,
                 accentColor: '#22C55E',
-                actionLabel: 'Открыть',
+                actionLabel: 'Открыть в папке',
+                payload: {
+                  filePath: st.filePath,
+                  folderPath: st.folderPath,
+                },
               });
             } else {
               setDownload({
                 active: Boolean(st.active),
                 fileName: st.fileName || '',
+                filePath: st.filePath,
+                folderPath: st.folderPath,
                 downloadedMb: st.downloadedMb || 0,
                 totalMb: st.totalMb || 0,
                 speedMbps: st.speedMbps || 0,
@@ -1708,17 +1732,17 @@ export default function App() {
             }
           }),
           reg<{ rms: number }>('island://voice-rms', (payload) => {
-            if (!isSettingsWindow && typeof payload?.rms === 'number') {
+            if (!isAuxiliaryWindow && typeof payload?.rms === 'number') {
               setVoiceRms(payload.rms);
             }
           }),
           reg<{ id: string }>('island://hotkey', (payload) => {
-            if (!isSettingsWindow && payload?.id) {
+            if (!isAuxiliaryWindow && payload?.id) {
               dispatchActionById(payload.id);
             }
           }),
           reg<{ hidden: boolean }>('island://visibility', (payload) => {
-            if (isSettingsWindow || typeof payload?.hidden !== 'boolean') return;
+            if (isAuxiliaryWindow || typeof payload?.hidden !== 'boolean') return;
             clearTimersRef.current();
             pullTargetRef.current.active = false;
             pullTargetRef.current.strength = 0;
@@ -1730,7 +1754,7 @@ export default function App() {
             setIslandHidden(payload.hidden);
           }),
           reg<{ x: number; y: number; inZone: boolean }>('island://cursor-move', (payload) => {
-            if (isSettingsWindow || !payload) return;
+            if (isAuxiliaryWindow || !payload) return;
             if (payload.inZone) {
               processCursorMoveRef.current(payload.x, payload.y);
             } else {
@@ -1750,14 +1774,14 @@ export default function App() {
             }
           }),
           reg<MediaTrackState>('island://external-media-updated', (extMedia) => {
-            if (!isSettingsWindow && extMedia?.title) {
+            if (!isAuxiliaryWindow && extMedia?.title) {
               applyMediaSafely(extMedia);
             }
           }),
           reg<{ active?: MediaTrackState | null; sessions?: MediaTrackState[] }>(
             'island://media-updated',
             (payload) => {
-              if (isSettingsWindow || stateRefs.current.islandHidden || !payload) return;
+              if (isAuxiliaryWindow || stateRefs.current.islandHidden || !payload) return;
               const sessionList = Array.isArray(payload.sessions) ? payload.sessions : [];
               const nextTrack = payload.active && payload.active.title ? payload.active : DEFAULT_MEDIA;
               applyMediaSafely(nextTrack, sessionList);
@@ -1771,7 +1795,7 @@ export default function App() {
       cancelled = true;
       unlisteners.forEach((u) => u());
     };
-  }, [applyMediaSafely, dispatchActionById, isSettingsWindow, isTauri, pushLiveCard, showToast]);
+  }, [applyMediaSafely, dispatchActionById, isAuxiliaryWindow, isTauri, pushLiveCard, showToast]);
 
   // Dynamic keyboard shortcuts in Web preview & Escape closing
   useEffect(() => {
@@ -1795,7 +1819,7 @@ export default function App() {
         return;
       }
 
-      if (isSettingsWindow || !settings) return;
+      if (isAuxiliaryWindow || !settings) return;
       const target = e.target as HTMLElement | null;
       const typingInInput =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
@@ -1813,7 +1837,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [commandOpen, dispatchActionById, expanded, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen, wallpaperOpen]);
+  }, [commandOpen, dispatchActionById, expanded, isAuxiliaryWindow, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen, wallpaperOpen]);
 
   const activePillState = useMemo(
     () =>
@@ -1919,6 +1943,12 @@ export default function App() {
         showToast(`Цвет ${card.colorHex} скопирован`);
       } else if (card.type === 'dictated_text') {
         bridge.pasteIntoActiveWindow(card.title).catch(() => {});
+      } else if (card.type === 'download_done') {
+        const filePath = typeof card.payload?.filePath === 'string' ? card.payload.filePath : undefined;
+        const folderPath = typeof card.payload?.folderPath === 'string' ? card.payload.folderPath : undefined;
+        bridge.revealInFolder(filePath, folderPath).catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Не удалось открыть папку загрузок');
+        });
       }
       setActiveCard(null);
     },
@@ -1946,7 +1976,7 @@ export default function App() {
 
   // Sync window hit-test dimensions & dynamic window size with Rust overlay thread
   useEffect(() => {
-    if (!isTauri || isSettingsWindow || !settings) return;
+    if (!isTauri || isAuxiliaryWindow || !settings) return;
     bridge
       .syncIslandWindowState({
         expanded,
@@ -1964,7 +1994,7 @@ export default function App() {
     collapsedWidth,
     commandOpen,
     expanded,
-    isSettingsWindow,
+    isAuxiliaryWindow,
     isTauri,
     overlayMode,
     settings,
@@ -1975,7 +2005,7 @@ export default function App() {
 
   // Allow keyboard input when CommandBar, WallpaperOverlay, or editable inputs inside expanded Island are active
   useEffect(() => {
-    if (!isTauri || isSettingsWindow) return;
+    if (!isTauri || isAuxiliaryWindow) return;
     if (commandOpen || wallpaperOpen) {
       bridge.setWindowInteractiveFocus(true).catch(() => {});
     } else if (!expanded && !overlayMode) {
@@ -1989,7 +2019,7 @@ export default function App() {
     };
     window.addEventListener('focusin', onFocusIn);
     return () => window.removeEventListener('focusin', onFocusIn);
-  }, [commandOpen, expanded, isSettingsWindow, isTauri, overlayMode, wallpaperOpen]);
+  }, [commandOpen, expanded, isAuxiliaryWindow, isTauri, overlayMode, wallpaperOpen]);
 
   if (!loaded || !settings || !controls || !audio || !activeCity) {
     if (isSettingsWindow) {
@@ -2023,6 +2053,19 @@ export default function App() {
       <div className="min-h-screen flex items-center justify-center text-sm bg-[#08090C] text-[#F2F5FB]">
         Загрузка Island...
       </div>
+    );
+  }
+
+  // Standalone Bottom Dock Island Window (?window=dock) renders ONLY the Bottom Dock
+  if (isDockWindow) {
+    return (
+      <BottomDock
+        shortcuts={shortcuts}
+        isLightTheme={isLightTheme}
+        accentColor={settings.accentColor}
+        standaloneWindow={true}
+        onNotify={showToast}
+      />
     );
   }
 
@@ -2407,11 +2450,21 @@ export default function App() {
         }
       />
 
+      {/* Compact Bottom Dock Island in Web preview (Tauri uses dedicated bottom "dock" window) */}
+      {!isTauri && (
+        <BottomDock
+          shortcuts={shortcuts}
+          isLightTheme={isLightTheme}
+          accentColor={settings.accentColor}
+          onNotify={showToast}
+        />
+      )}
+
       {/* Subtle Toast Feedback */}
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-[#12151C]/95 border border-[rgba(200,220,255,0.12)] text-[#F2F5FB] text-[12.5px] shadow-xl"
+          className={`fixed ${isTauri ? 'bottom-6' : 'bottom-20'} left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-[#12151C]/95 border border-[rgba(200,220,255,0.12)] text-[#F2F5FB] text-[12.5px] shadow-xl`}
         >
           {toastMsg}
         </div>

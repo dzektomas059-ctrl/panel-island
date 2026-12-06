@@ -154,6 +154,17 @@ export interface InstalledAppItem {
   iconUrl?: string;
 }
 
+export interface DockWindowItem {
+  hwnd: number;
+  pid: number;
+  title: string;
+  exeName: string;
+  exePath: string;
+  iconUrl?: string;
+  isActive: boolean;
+  isMinimized: boolean;
+}
+
 export interface ClipboardItem {
   id: string;
   kind: 'text' | 'image' | 'file' | 'color';
@@ -378,6 +389,8 @@ export interface ChatThread {
 export interface ActiveDownloadState {
   active: boolean;
   fileName: string;
+  filePath?: string;
+  folderPath?: string;
   downloadedMb: number;
   totalMb: number;
   speedMbps: number;

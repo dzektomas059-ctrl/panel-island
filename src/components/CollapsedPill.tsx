@@ -195,13 +195,17 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
 
   // If a transient Live Event Card is active, render it cleanly right in the pill slot
   if (activeCard) {
+    const noDragStyle = { WebkitAppRegion: 'no-drag' } as React.CSSProperties;
     return (
       <div
         data-testid="live-event-card"
+        style={noDragStyle}
         onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
         onMouseEnter={onCardMouseEnter}
         onMouseLeave={onCardMouseLeave}
-        className={`${basePillCls} px-4 py-2.5 w-full h-full flex items-center justify-between gap-3.5 select-none`}
+        className={`${basePillCls} px-4 py-2.5 w-full h-full flex items-center justify-between gap-3.5 select-none pointer-events-auto relative z-20`}
       >
         <div className="flex items-center gap-3 min-w-0">
           {activeCard.type === 'screenshot' && activeCard.imageUrl ? (
@@ -250,22 +254,34 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto relative z-20" style={noDragStyle}>
           {activeCard.type === 'screenshot' && (
             <>
               <button
                 type="button"
-                onClick={() => onCardAction(activeCard, true)}
+                style={noDragStyle}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCardAction(activeCard, true);
+                }}
                 aria-label="Перевести текст"
-                className="w-8 h-8 rounded-full bg-[#161922] hover:bg-[#1F2430] text-[#F2F5FB] flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-full bg-[#161922] hover:bg-[#1F2430] text-[#F2F5FB] flex items-center justify-center cursor-pointer pointer-events-auto"
               >
                 <Languages className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => onCardAction(activeCard, false)}
+                style={noDragStyle}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCardAction(activeCard, false);
+                }}
                 aria-label="Сохранить"
-                className="w-8 h-8 rounded-full bg-[#F2F5FB] text-[#08090C] flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-full bg-[#F2F5FB] text-[#08090C] flex items-center justify-center cursor-pointer pointer-events-auto"
               >
                 <Pencil className="w-3.5 h-3.5" />
               </button>
@@ -274,8 +290,14 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
           {activeCard.secondaryLabel && activeCard.type !== 'screenshot' && (
             <button
               type="button"
-              onClick={() => onCardAction(activeCard, true)}
-              className="px-2.5 py-1.5 rounded-full text-[11.5px] font-medium bg-[#161922] hover:bg-[#1F2430] text-[#F2F5FB] cursor-pointer whitespace-nowrap"
+              style={noDragStyle}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCardAction(activeCard, true);
+              }}
+              className="px-2.5 py-1.5 rounded-full text-[11.5px] font-medium bg-[#161922] hover:bg-[#1F2430] text-[#F2F5FB] cursor-pointer whitespace-nowrap pointer-events-auto"
             >
               {activeCard.secondaryLabel}
             </button>
@@ -283,9 +305,17 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
           {activeCard.actionLabel && activeCard.type !== 'screenshot' && (
             <button
               type="button"
-              onClick={() => onCardAction(activeCard, false)}
-              className="w-8 h-8 rounded-full bg-[#F2F5FB] text-[#08090C] flex items-center justify-center cursor-pointer hover:opacity-90"
+              data-testid="live-card-action"
+              style={noDragStyle}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCardAction(activeCard, false);
+              }}
+              className="w-8 h-8 rounded-full bg-[#F2F5FB] text-[#08090C] flex items-center justify-center cursor-pointer hover:opacity-90 pointer-events-auto"
               aria-label={activeCard.actionLabel}
+              title={activeCard.actionLabel}
             >
               {activeCard.type === 'color_picker' ? (
                 <Copy className="w-3.5 h-3.5" />
@@ -300,9 +330,15 @@ const CollapsedPillInner: React.FC<CollapsedPillProps> = ({
           )}
           <button
             type="button"
-            onClick={() => onDismissCard(activeCard.id)}
+            style={noDragStyle}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDismissCard(activeCard.id);
+            }}
             aria-label="Закрыть уведомление"
-            className="p-1.5 rounded-full text-[#858EA3] hover:text-[#F2F5FB] cursor-pointer"
+            className="p-1.5 rounded-full text-[#858EA3] hover:text-[#F2F5FB] cursor-pointer pointer-events-auto"
           >
             <X className="w-3.5 h-3.5" />
           </button>
