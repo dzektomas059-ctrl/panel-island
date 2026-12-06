@@ -417,7 +417,7 @@ fn read_selected_explorer_files() -> Vec<String> {
                 let Ok(view) = browser.QueryActiveShellView() else {
                     continue;
                 };
-                let Ok(items) = view.GetItemObject::<IShellItemArray>(SVGIO_SELECTION.0 as u32)
+                let Ok(items) = view.GetItemObject::<IShellItemArray>(SVGIO_SELECTION)
                 else {
                     continue;
                 };
