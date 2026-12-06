@@ -24,7 +24,7 @@ use tauri::{
 const FIXED_OVERLAY_W: i32 = 930;
 const FIXED_OVERLAY_H: i32 = 510;
 const DOCK_OVERLAY_W: i32 = 1484;
-const DOCK_OVERLAY_H: i32 = 156;
+const DOCK_OVERLAY_H: i32 = 300;
 #[cfg(windows)]
 const WEBVIEW2_BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 #[cfg(windows)]
@@ -214,6 +214,8 @@ fn default_settings_json(autostart_enabled: bool) -> Value {
         "homeShowActions": true,
         "homeShowLauncher": true,
         "githubRepo": "exuupery/island",
+        "dockTheme": "midnight",
+        "dockWidgets": ["media", "volume", "wifi", "bluetooth", "focus", "notes", "stats", "progress", "clock", "battery"],
         "ai": ai_cfg,
         "stt": stt_cfg,
         "hotkeys": hotkeys
@@ -1521,15 +1523,25 @@ async fn sync_dock_snapshot(app: AppHandle, payload: Value) -> Result<(), String
 #[tauri::command]
 async fn dock_dispatch_command(app: AppHandle, state: State<'_, AppState>, command: Value) -> Result<(), String> {
     let kind = command.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    if kind == "open_tab" {
+    if kind == "open_tab" || kind == "open_command_bar" || kind == "open_all_widgets" {
+        let needs_focus = kind == "open_command_bar" || kind == "open_all_widgets";
         if let Ok(mut ov) = state.overlay.lock() {
             ov.island_hidden = false;
+            if needs_focus {
+                ov.modal_open = true;
+            }
         }
         let _ = app.emit_to("main", "island://visibility", json!({ "hidden": false }));
         let app_c = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(win) = app_c.get_webview_window("main") {
                 show_main_overlay_non_activating(&win);
+                if needs_focus {
+                    let _ = win.set_ignore_cursor_events(false);
+                    if let Ok(hwnd) = win.hwnd() {
+                        win32_overlay::set_interactive_focus(hwnd.0 as isize, true);
+                    }
+                }
             }
         });
     }
@@ -2717,7 +2729,7 @@ pub fn run() {
                                         let win_w = (w_px as f64) / sc;
                                         let win_h = (h_px as f64) / sc;
                                         let dock_cx = win_w / 2.0;
-                                        let top_pad = if ov.dock_menu_open { 92.0 } else { 14.0 };
+                                        let top_pad = if ov.dock_menu_open { 235.0 } else { 14.0 };
                                         inside_dock = (local_x - dock_cx).abs()
                                             <= (ov.dock_width / 2.0 + 14.0)
                                             && local_y >= (win_h - ov.dock_height - top_pad)

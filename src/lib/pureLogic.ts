@@ -1,6 +1,9 @@
 import type {
   ActiveDownloadState,
   AudioState,
+  DockThemeId,
+  DockWidgetCategory,
+  DockWidgetId,
   DockWindowItem,
   DragShiftActionId,
   DragShiftFileCategory,
@@ -931,3 +934,210 @@ export function resolveNextDockWindowAction(
   const restorable = windows.find((w) => !w.isMinimized) || windows[0];
   return { action: 'focus', targetHwnd: restorable.hwnd };
 }
+
+export interface DockWidgetMeta {
+  id: DockWidgetId;
+  category: Exclude<DockWidgetCategory, 'all'>;
+  defaultSide: 'left' | 'right';
+  titleRu: string;
+  titleEn: string;
+  descRu: string;
+  descEn: string;
+}
+
+export const DEFAULT_DOCK_WIDGETS: DockWidgetId[] = [
+  'media',
+  'volume',
+  'wifi',
+  'bluetooth',
+  'focus',
+  'notes',
+  'stats',
+  'progress',
+  'clock',
+  'battery',
+];
+
+export const DOCK_WIDGET_CATALOG: DockWidgetMeta[] = [
+  {
+    id: 'media',
+    category: 'media',
+    defaultSide: 'left',
+    titleRu: 'Медиа и эквалайзер',
+    titleEn: 'Media & Equalizer',
+    descRu: 'Обложка трека с живым эквалайзером, Play/Pause и смена плеера по ПКМ',
+    descEn: 'Album cover with animated equalizer, play/pause, right-click to switch player',
+  },
+  {
+    id: 'volume',
+    category: 'media',
+    defaultSide: 'left',
+    titleRu: 'Громкость (Speakers)',
+    titleEn: 'Speakers Volume',
+    descRu: 'Точный слайдер системной громкости WASAPI и быстрый Mute',
+    descEn: 'Smooth WASAPI master volume slider with device label and quick mute',
+  },
+  {
+    id: 'wifi',
+    category: 'system',
+    defaultSide: 'left',
+    titleRu: 'Wi-Fi',
+    titleEn: 'Wi-Fi',
+    descRu: 'Переключатель Wi-Fi и всплывающий список доступных сетей',
+    descEn: 'Wi-Fi toggle pill with upward network picker popover',
+  },
+  {
+    id: 'bluetooth',
+    category: 'system',
+    defaultSide: 'left',
+    titleRu: 'Bluetooth',
+    titleEn: 'Bluetooth',
+    descRu: 'Переключатель Bluetooth и список подключённых устройств',
+    descEn: 'Bluetooth toggle pill with upward device list popover',
+  },
+  {
+    id: 'focus',
+    category: 'productivity',
+    defaultSide: 'left',
+    titleRu: 'Фокус-таймер',
+    titleEn: 'Focus Timer',
+    descRu: 'Таймер Pomodoro с обратным отсчётом, паузой и сбросом',
+    descEn: 'Focus countdown synced with Island timer with play/pause and reset',
+  },
+  {
+    id: 'notes',
+    category: 'productivity',
+    defaultSide: 'right',
+    titleRu: 'Заметки',
+    titleEn: 'Notes',
+    descRu: 'Быстрый просмотр активной заметки и задач с переходом к редактору',
+    descEn: 'Live preview of your active note and tasks, click to open editor',
+  },
+  {
+    id: 'stats',
+    category: 'system',
+    defaultSide: 'right',
+    titleRu: 'Система (CPU / RAM)',
+    titleEn: 'System Rings (CPU / RAM)',
+    descRu: 'Кольцевые индикаторы загрузки процессора и памяти в реальном времени',
+    descEn: 'Real-time circular SVG progress rings for CPU and RAM load',
+  },
+  {
+    id: 'progress',
+    category: 'clocks',
+    defaultSide: 'right',
+    titleRu: 'Матрица года',
+    titleEn: 'Year Matrix',
+    descRu: 'Сетка прогресса года в точках с текущей датой и процентом',
+    descEn: 'Compact dot matrix showing year completion percentage and current date',
+  },
+  {
+    id: 'clock',
+    category: 'clocks',
+    defaultSide: 'right',
+    titleRu: 'Часы и погода',
+    titleEn: 'Clock & Weather',
+    descRu: 'День недели, дата, время и температура по данным MET Norway',
+    descEn: 'Weekday, date, clock, and live MET Norway temperature',
+  },
+  {
+    id: 'battery',
+    category: 'system',
+    defaultSide: 'right',
+    titleRu: 'Батарея',
+    titleEn: 'Battery',
+    descRu: 'Градиентный индикатор заряда и статуса питания ноутбука/ПК',
+    descEn: 'Vibrant gradient tile showing battery level and charging status',
+  },
+];
+
+const VALID_DOCK_WIDGET_IDS = new Set<DockWidgetId>(DOCK_WIDGET_CATALOG.map((w) => w.id));
+const WIDGET_SIDE_MAP = new Map<DockWidgetId, 'left' | 'right'>(
+  DOCK_WIDGET_CATALOG.map((w) => [w.id, w.defaultSide])
+);
+
+export function normalizeDockTheme(raw: unknown): DockThemeId {
+  if (raw === 'liquid' || raw === 'white' || raw === 'midnight') return raw;
+  return 'midnight';
+}
+
+export function normalizeDockWidgets(raw: unknown): DockWidgetId[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_DOCK_WIDGETS];
+  const seen = new Set<DockWidgetId>();
+  const result: DockWidgetId[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && VALID_DOCK_WIDGET_IDS.has(item as DockWidgetId)) {
+      const id = item as DockWidgetId;
+      if (!seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    }
+  }
+  return result;
+}
+
+export function toggleDockWidget(current: DockWidgetId[], id: DockWidgetId): DockWidgetId[] {
+  const normalized = normalizeDockWidgets(current);
+  if (normalized.includes(id)) {
+    return normalized.filter((w) => w !== id);
+  }
+  return [...normalized, id];
+}
+
+export function splitDockWidgetsBySide(active: DockWidgetId[]): {
+  left: DockWidgetId[];
+  right: DockWidgetId[];
+} {
+  const left: DockWidgetId[] = [];
+  const right: DockWidgetId[] = [];
+  for (const id of normalizeDockWidgets(active)) {
+    if (WIDGET_SIDE_MAP.get(id) === 'right') right.push(id);
+    else left.push(id);
+  }
+  return { left, right };
+}
+
+export function reorderDockWidget(
+  current: DockWidgetId[],
+  id: DockWidgetId,
+  dir: -1 | 1,
+  side?: 'left' | 'right'
+): DockWidgetId[] {
+  const normalized = normalizeDockWidgets(current);
+  const { left, right } = splitDockWidgetsBySide(normalized);
+  const targetSide = side ?? WIDGET_SIDE_MAP.get(id) ?? 'left';
+  const bucket = targetSide === 'left' ? [...left] : [...right];
+  const idx = bucket.indexOf(id);
+  if (idx === -1) return normalized;
+  const nextIdx = idx + dir;
+  if (nextIdx < 0 || nextIdx >= bucket.length) return normalized;
+  const tmp = bucket[idx];
+  bucket[idx] = bucket[nextIdx];
+  bucket[nextIdx] = tmp;
+  return targetSide === 'left' ? [...bucket, ...right] : [...left, ...bucket];
+}
+
+export function computeYearProgressMetrics(
+  date: Date = new Date(),
+  totalDots = 36
+): {
+  yearPct: number;
+  dayOfYear: number;
+  totalDays: number;
+  filledDots: number;
+  totalDots: number;
+} {
+  const year = date.getFullYear();
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const totalDays = isLeap ? 366 : 365;
+  const startOfYear = new Date(year, 0, 1);
+  const currentDayMidnight = new Date(year, date.getMonth(), date.getDate());
+  const diffDays = Math.round((currentDayMidnight.getTime() - startOfYear.getTime()) / 86_400_000) + 1;
+  const dayOfYear = Math.max(1, Math.min(totalDays, diffDays));
+  const yearPct = Math.max(1, Math.min(100, Math.round((dayOfYear / totalDays) * 100)));
+  const safeDots = Math.max(12, totalDots);
+  const filledDots = Math.max(1, Math.min(safeDots, Math.round((dayOfYear / totalDays) * safeDots)));
+  return { yearPct, dayOfYear, totalDays, filledDots, totalDots: safeDots };
+}
+

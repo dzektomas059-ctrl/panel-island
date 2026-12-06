@@ -266,6 +266,8 @@ const DEFAULT_SETTINGS = {
   homeShowActions: true,
   homeShowLauncher: true,
   githubRepo: 'exuupery/island',
+  dockTheme: 'midnight',
+  dockWidgets: ['media', 'volume', 'wifi', 'bluetooth', 'focus', 'notes', 'stats', 'progress', 'clock', 'battery'],
   ai: {
     provider: 'groq',
     baseUrl: 'https://api.groq.com/openai/v1',

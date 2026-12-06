@@ -1,32 +1,31 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AppWindow,
-  Battery,
-  BatteryCharging,
   Bluetooth,
-  Calculator,
-  Cloud,
-  CloudRain,
-  CloudSnow,
-  Code2,
-  Folder,
-  Globe,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Headphones,
+  Keyboard,
+  LayoutGrid,
+  Lock,
   Maximize2,
-  MessageSquare,
   Minimize2,
-  Moon,
-  Music,
-  Pause,
+  Minus,
+  Mouse,
+  Pencil,
   Play,
-  RotateCcw,
-  StickyNote,
-  Sun,
-  Terminal,
+  SlidersHorizontal,
+  Speaker,
   Wifi,
   X,
 } from 'lucide-react';
 import type {
+  AudioState,
+  BluetoothDevice,
   DockCommandPayload,
+  DockThemeId,
+  DockWidgetId,
   DockWindowItem,
   IslandTabId,
   LauncherShortcut,
@@ -37,32 +36,51 @@ import type {
   TimerState,
   WeatherForecast,
 } from '../types/island';
+import { TRANSLATIONS } from '../i18n/translations';
 import { bridge, isTauriRuntime } from '../lib/bridge';
 import {
   computeDockTimerRemaining,
-  extractNotePreview,
-  formatDockDuration,
+  normalizeDockTheme,
+  normalizeDockWidgets,
+  reorderDockWidget,
   resolveNextDockWindowAction,
+  splitDockWidgetsBySide,
+  toggleDockWidget,
 } from '../lib/pureLogic';
+import { DockAppVectorIcon, DockLauncherGridIcon } from './dock/DockIcons';
+import { DockWidgetRenderer } from './dock/DockWidgets';
 
-interface BottomDockProps {
+export interface BottomDockProps {
   shortcuts: LauncherShortcut[];
   controls: SystemControlsState;
+  audio: AudioState;
   notes: NoteFolder[];
   timer: TimerState;
   metrics: SystemMetrics;
   media: MediaTrackState;
+  mediaSessions?: MediaTrackState[];
   forecast: WeatherForecast | null;
+  dockTheme?: DockThemeId;
+  dockWidgets?: DockWidgetId[];
+  locale?: 'ru' | 'en';
   isLightTheme: boolean;
   accentColor: string;
   standaloneWindow?: boolean;
   onNotify?: (msg: string) => void;
   onOpenTab?: (tab: IslandTabId) => void;
+  onOpenCommandBar?: () => void;
+  onOpenAllWidgets?: () => void;
   onTimerToggle?: () => void;
   onTimerReset?: () => void;
   onToggleWifi?: () => void;
   onToggleBluetooth?: () => void;
+  onConnectWifi?: (ssid: string) => void;
+  onConnectBluetoothDevice?: (dev: BluetoothDevice) => void;
   onMediaPlayPause?: () => void;
+  onMediaSwitchOrNext?: () => void;
+  onUpdateAudio?: (patch: Partial<AudioState>) => void;
+  onUpdateDockTheme?: (theme: DockThemeId) => void;
+  onUpdateDockWidgets?: (widgets: DockWidgetId[]) => void;
 }
 
 interface DockEntry {
@@ -79,7 +97,7 @@ interface DockEntry {
   allMinimized: boolean;
 }
 
-interface DockContextMenuState {
+interface AppContextMenuState {
   x: number;
   entryKey: string;
   label: string;
@@ -88,20 +106,9 @@ interface DockContextMenuState {
   shortcutTarget?: string;
 }
 
-const SHORT_MONTHS_RU = [
-  'янв',
-  'фев',
-  'мар',
-  'апр',
-  'май',
-  'июн',
-  'июл',
-  'авг',
-  'сен',
-  'окт',
-  'ноя',
-  'дек',
-];
+interface DockBarMenuState {
+  x: number;
+}
 
 function normalizeExeKey(raw?: string): string {
   if (!raw) return '';
@@ -117,113 +124,91 @@ function getMinuteKey(d: Date): string {
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}-${d.getMinutes()}`;
 }
 
-function formatClockTime(d: Date): string {
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-function formatClockDate(d: Date): string {
-  return `${d.getDate()} ${SHORT_MONTHS_RU[d.getMonth()] || ''}`;
-}
-
-function DockFallbackIcon({
-  iconKey,
-  exeHint,
-  label,
-  isLightTheme,
-}: {
-  iconKey?: string;
-  exeHint: string;
-  label: string;
-  isLightTheme: boolean;
-}) {
-  const hint = `${iconKey || ''} ${exeHint} ${label}`.toLowerCase();
-  const cls = `w-[19px] h-[19px] ${isLightTheme ? 'text-[#1E293B]' : 'text-[#E2E8F0]'}`;
-  if (hint.includes('terminal') || hint.includes('cmd') || hint.includes('powershell') || hint === 'wt') {
-    return <Terminal className={cls} />;
+function BluetoothKindIcon({ kind }: { kind: BluetoothDevice['kind'] }) {
+  switch (kind) {
+    case 'headphones':
+      return <Headphones className="w-3.5 h-3.5 shrink-0" />;
+    case 'mouse':
+      return <Mouse className="w-3.5 h-3.5 shrink-0" />;
+    case 'keyboard':
+      return <Keyboard className="w-3.5 h-3.5 shrink-0" />;
+    case 'speaker':
+      return <Speaker className="w-3.5 h-3.5 shrink-0" />;
+    default:
+      return <Bluetooth className="w-3.5 h-3.5 shrink-0" />;
   }
-  if (hint.includes('explorer') || hint.includes('folder') || hint.includes('проводник')) {
-    return <Folder className="w-[19px] h-[19px] text-[#F59E0B]" />;
-  }
-  if (hint.includes('code') || hint.includes('vscode') || hint.includes('idea')) {
-    return <Code2 className="w-[19px] h-[19px] text-[#38BDF8]" />;
-  }
-  if (
-    hint.includes('chrome') ||
-    hint.includes('brave') ||
-    hint.includes('edge') ||
-    hint.includes('firefox') ||
-    hint.includes('opera') ||
-    hint.includes('browser')
-  ) {
-    return <Globe className="w-[19px] h-[19px] text-[#60A5FA]" />;
-  }
-  if (hint.includes('telegram') || hint.includes('discord') || hint.includes('slack')) {
-    return <MessageSquare className="w-[19px] h-[19px] text-[#818CF8]" />;
-  }
-  if (hint.includes('spotify') || hint.includes('music') || hint.includes('yandex')) {
-    return <Music className="w-[19px] h-[19px] text-[#34D399]" />;
-  }
-  if (hint.includes('calc')) {
-    return <Calculator className={cls} />;
-  }
-  return <AppWindow className={cls} />;
-}
-
-function DockWeatherGlyph({ code, isNight }: { code?: string; isNight?: boolean }) {
-  const c = (code || '').toLowerCase();
-  if (c.includes('snow') || c.includes('sleet')) {
-    return <CloudSnow className="w-3.5 h-3.5 text-[#7DD3FC]" />;
-  }
-  if (c.includes('rain') || c.includes('drizzle')) {
-    return <CloudRain className="w-3.5 h-3.5 text-[#60A5FA]" />;
-  }
-  if (c.includes('clear') || c.includes('fair')) {
-    return isNight ? (
-      <Moon className="w-3.5 h-3.5 text-[#CBD5E1]" />
-    ) : (
-      <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />
-    );
-  }
-  return <Cloud className="w-3.5 h-3.5 text-[#94A3B8]" />;
-}
-
-function getLoadColor(pct: number): string {
-  if (pct >= 85) return '#EF4444';
-  if (pct >= 60) return '#F59E0B';
-  return '#22C55E';
 }
 
 export const BottomDock: React.FC<BottomDockProps> = ({
   shortcuts,
   controls,
+  audio,
   notes,
   timer,
   metrics,
   media,
+  mediaSessions = [],
   forecast,
-  isLightTheme,
+  dockTheme: propDockTheme,
+  dockWidgets: propDockWidgets,
+  locale = 'ru',
   accentColor,
   standaloneWindow = false,
   onNotify,
   onOpenTab,
+  onOpenCommandBar,
+  onOpenAllWidgets,
   onTimerToggle,
   onTimerReset,
   onToggleWifi,
   onToggleBluetooth,
+  onConnectWifi,
+  onConnectBluetoothDevice,
   onMediaPlayPause,
+  onMediaSwitchOrNext,
+  onUpdateAudio,
+  onUpdateDockTheme,
+  onUpdateDockWidgets,
 }) => {
   const isTauri = isTauriRuntime();
+  const t = TRANSLATIONS[locale];
+  const dockTheme = normalizeDockTheme(propDockTheme);
+  const activeWidgets = useMemo(() => normalizeDockWidgets(propDockWidgets), [propDockWidgets]);
+  const { left: leftWidgets, right: rightWidgets } = useMemo(
+    () => splitDockWidgetsBySide(activeWidgets),
+    [activeWidgets]
+  );
+
   const [openWindows, setOpenWindows] = useState<DockWindowItem[]>([]);
   const [autoHidden, setAutoHidden] = useState(false);
-  const [contextMenu, setContextMenu] = useState<DockContextMenuState | null>(null);
+  const [editMode, setEditMode] = useState(false);
+  const [appMenu, setAppMenu] = useState<AppContextMenuState | null>(null);
+  const [dockMenu, setDockMenu] = useState<DockBarMenuState | null>(null);
+  const [activeRadioPopover, setActiveRadioPopover] = useState<'wifi' | 'bluetooth' | null>(null);
+  const [popoverX, setPopoverX] = useState<number>(160);
+  const [draggedWidget, setDraggedWidget] = useState<DockWidgetId | null>(null);
+
   const [optimisticMediaPlaying, setOptimisticMediaPlaying] = useState<boolean | null>(null);
+  const [optimisticAudio, setOptimisticAudio] = useState<AudioState | null>(null);
+  const audioThrottleRef = useRef<number | null>(null);
+  const pendingVolumeRef = useRef<number | null>(null);
+
   const [timerSec, setTimerSec] = useState<number>(() => computeDockTimerRemaining(timer));
   const [clockNow, setClockNow] = useState<Date>(() => new Date());
 
   const dockRef = useRef<HTMLDivElement>(null);
   const autoHiddenRef = useRef(false);
   autoHiddenRef.current = autoHidden;
-  const measuredSizeRef = useRef({ width: 1180, height: 70 });
+  const measuredSizeRef = useRef({ width: 980, height: 64 });
+
+  const effectiveAudio = optimisticAudio ?? audio;
+  const anyOverlayOpen = Boolean(appMenu || dockMenu || activeRadioPopover || editMode);
+
+  const closeAllMenus = useCallback(() => {
+    setAppMenu(null);
+    setDockMenu(null);
+    setActiveRadioPopover(null);
+  }, []);
 
   const dispatchCommand = useCallback(
     (cmd: DockCommandPayload) => {
@@ -234,8 +219,47 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       if (cmd.kind === 'open_tab') onOpenTab?.(cmd.tab);
       else if (cmd.kind === 'timer_toggle') onTimerToggle?.();
       else if (cmd.kind === 'timer_reset') onTimerReset?.();
+      else if (cmd.kind === 'open_command_bar') onOpenCommandBar?.();
+      else if (cmd.kind === 'open_all_widgets') onOpenAllWidgets?.();
+      else if (cmd.kind === 'media_switch_session') onMediaSwitchOrNext?.();
     },
-    [isTauri, onOpenTab, onTimerReset, onTimerToggle, standaloneWindow]
+    [
+      isTauri,
+      onMediaSwitchOrNext,
+      onOpenAllWidgets,
+      onOpenCommandBar,
+      onOpenTab,
+      onTimerReset,
+      onTimerToggle,
+      standaloneWindow,
+    ]
+  );
+
+  const saveTheme = useCallback(
+    (nextTheme: DockThemeId) => {
+      setDockMenu(null);
+      if (onUpdateDockTheme) {
+        onUpdateDockTheme(nextTheme);
+        return;
+      }
+      bridge.saveSettings({ dockTheme: nextTheme }).catch(() => {
+        onNotify?.('Не удалось сохранить тему дока');
+      });
+    },
+    [onNotify, onUpdateDockTheme]
+  );
+
+  const saveWidgets = useCallback(
+    (nextWidgets: DockWidgetId[]) => {
+      if (onUpdateDockWidgets) {
+        onUpdateDockWidgets(nextWidgets);
+        return;
+      }
+      bridge.saveSettings({ dockWidgets: nextWidgets }).catch(() => {
+        onNotify?.('Не удалось сохранить виджеты');
+      });
+    },
+    [onNotify, onUpdateDockWidgets]
   );
 
   const refreshWindows = useCallback(async () => {
@@ -261,7 +285,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           setAutoHidden((prev) => {
             if (prev !== nextHidden) {
               if (nextHidden) {
-                setContextMenu(null);
+                closeAllMenus();
+                setEditMode(false);
               } else {
                 refreshWindows();
               }
@@ -279,7 +304,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       cancelled = true;
       unlisten?.();
     };
-  }, [isTauri, refreshWindows, standaloneWindow]);
+  }, [closeAllMenus, isTauri, refreshWindows, standaloneWindow]);
 
   // Pause window list polling whenever dock is auto-hidden (~0% idle CPU)
   useEffect(() => {
@@ -300,7 +325,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     return () => window.clearInterval(id);
   }, [timer.running, timer.endTimeMs, timer.remainingSec, timer.totalSec]);
 
-  // Lightweight minute-aligned clock watcher (only re-renders when HH:MM changes)
+  // Lightweight minute-aligned clock watcher
   useEffect(() => {
     const id = window.setInterval(() => {
       const now = new Date();
@@ -309,26 +334,38 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Reset optimistic play/pause whenever authoritative media updates
+  // Reset optimistic states when authoritative snapshots update
   useEffect(() => {
     setOptimisticMediaPlaying(null);
   }, [media.id, media.isPlaying]);
 
-  // Sync menuOpen hit-test flag & close menu on Escape / outside click
+  useEffect(() => {
+    setOptimisticAudio(null);
+  }, [audio.masterVolume, audio.muted]);
+
+  // Sync menuOpen hit-test flag & close menus on Escape / outside click
   useEffect(() => {
     if (standaloneWindow) {
       const { width, height } = measuredSizeRef.current;
-      bridge.syncDockWindowState(width, height, Boolean(contextMenu)).catch(() => {});
+      bridge.syncDockWindowState(width, height, anyOverlayOpen).catch(() => {});
     }
-    if (!contextMenu) return;
+    if (!anyOverlayOpen) return;
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
+      if (e.key === 'Escape') {
+        closeAllMenus();
+        setEditMode(false);
+      }
     };
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-dock-context-menu="true"]')) return;
-      setContextMenu(null);
+      if (
+        target?.closest('[data-dock-context-menu="true"]') ||
+        target?.closest('[data-dock-popover="true"]')
+      ) {
+        return;
+      }
+      closeAllMenus();
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointerdown', onPointerDown);
@@ -336,7 +373,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [contextMenu, standaloneWindow]);
+  }, [anyOverlayOpen, closeAllMenus, standaloneWindow]);
 
   const entries = useMemo<DockEntry[]>(() => {
     const groupedByExe = new Map<string, DockWindowItem[]>();
@@ -388,7 +425,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       });
     }
 
-    return list.slice(0, 14);
+    return list.slice(0, 12);
   }, [openWindows, shortcuts]);
 
   useLayoutEffect(() => {
@@ -400,7 +437,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         const w = Math.ceil(rect.width);
         const h = Math.ceil(rect.height) + 10;
         measuredSizeRef.current = { width: w, height: h };
-        bridge.syncDockWindowState(w, h, Boolean(contextMenu)).catch(() => {});
+        bridge.syncDockWindowState(w, h, anyOverlayOpen).catch(() => {});
       }
     };
     syncSize();
@@ -408,11 +445,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     const ro = new ResizeObserver(syncSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [contextMenu, entries.length]);
+  }, [anyOverlayOpen, entries.length, activeWidgets.length, dockTheme]);
 
   const handleItemClick = useCallback(
     async (entry: DockEntry) => {
-      setContextMenu(null);
+      closeAllMenus();
       const next = resolveNextDockWindowAction(entry.windows);
       if (next) {
         setOpenWindows((prev) =>
@@ -443,12 +480,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         }, 650);
       }
     },
-    [onNotify, refreshWindows]
+    [closeAllMenus, onNotify, refreshWindows]
   );
 
   const handleCloseWindow = useCallback(
     async (hwnd: number) => {
-      setContextMenu(null);
+      closeAllMenus();
       setOpenWindows((prev) => prev.filter((w) => w.hwnd !== hwnd));
       await bridge.closeDockWindow(hwnd).catch((err) => {
         onNotify?.(err instanceof Error ? err.message : 'Не удалось закрыть окно');
@@ -457,8 +494,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         if (!autoHiddenRef.current) refreshWindows();
       }, 220);
     },
-    [onNotify, refreshWindows]
+    [closeAllMenus, onNotify, refreshWindows]
   );
+
+  const getRelX = useCallback((clientX: number) => {
+    const dockEl = dockRef.current;
+    const dockRect = dockEl?.getBoundingClientRect();
+    if (!dockRect) return clientX;
+    const rel = clientX - dockRect.left;
+    const maxLeft = Math.max(96, dockRect.width - 96);
+    return Math.max(96, Math.min(maxLeft, rel));
+  }, []);
 
   const handleItemContextMenu = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, entry: DockEntry) => {
@@ -470,15 +516,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       const relCenter = dockRect
         ? btnRect.left - dockRect.left + btnRect.width / 2
         : btnRect.left + btnRect.width / 2;
-      const maxLeft = dockRect ? Math.max(86, dockRect.width - 86) : relCenter;
-      const clampedX = Math.max(86, Math.min(maxLeft, relCenter));
+      const maxLeft = dockRect ? Math.max(90, dockRect.width - 90) : relCenter;
+      const clampedX = Math.max(90, Math.min(maxLeft, relCenter));
 
       const targetWin =
         entry.windows.find((w) => w.isActive && !w.isMinimized) ||
         entry.windows.find((w) => !w.isMinimized) ||
         entry.windows[0];
 
-      setContextMenu({
+      setDockMenu(null);
+      setActiveRadioPopover(null);
+      setAppMenu({
         x: clampedX,
         entryKey: entry.key,
         label: entry.label,
@@ -488,6 +536,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       });
     },
     []
+  );
+
+  const handleDockContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setAppMenu(null);
+      setActiveRadioPopover(null);
+      setDockMenu({ x: getRelX(e.clientX) });
+    },
+    [getRelX]
   );
 
   const handleToggleWifi = useCallback(() => {
@@ -510,6 +569,45 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     });
   }, [controls.bluetoothEnabled, onNotify, onToggleBluetooth, standaloneWindow]);
 
+  const handleConnectWifi = useCallback(
+    (ssid: string) => {
+      setActiveRadioPopover(null);
+      if (onConnectWifi && !standaloneWindow) {
+        onConnectWifi(ssid);
+        return;
+      }
+      bridge
+        .connectWifiNetwork(ssid)
+        .then((fresh) => onNotify?.(`Wi-Fi: ${fresh.wifiSsid || ssid}`))
+        .catch((err) => onNotify?.(err instanceof Error ? err.message : `Wi-Fi: ${ssid}`));
+    },
+    [onConnectWifi, onNotify, standaloneWindow]
+  );
+
+  const handleConnectBt = useCallback(
+    (dev: BluetoothDevice) => {
+      setActiveRadioPopover(null);
+      if (onConnectBluetoothDevice && !standaloneWindow) {
+        onConnectBluetoothDevice(dev);
+        return;
+      }
+      if (isTauri) {
+        bridge.openBluetoothSettings().catch(() => {});
+        onNotify?.(`Bluetooth: ${dev.name}`);
+      } else {
+        bridge
+          .updateControls({
+            bluetoothEnabled: true,
+            bluetoothDevices: controls.bluetoothDevices.map((d) =>
+              d.id === dev.id ? { ...d, connected: !d.connected } : d
+            ),
+          })
+          .catch(() => {});
+      }
+    },
+    [controls.bluetoothDevices, isTauri, onConnectBluetoothDevice, onNotify, standaloneWindow]
+  );
+
   const handleMediaPlayPause = useCallback(() => {
     if (onMediaPlayPause && !standaloneWindow) {
       onMediaPlayPause();
@@ -521,22 +619,221 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     });
   }, [media.isPlaying, onMediaPlayPause, standaloneWindow]);
 
-  const notePreview = useMemo(() => extractNotePreview(notes), [notes]);
-  const batteryPct = Math.max(0, Math.min(100, Math.round(metrics.batteryPct)));
-  const isCharging = metrics.batteryStatus === 'charging' || metrics.batteryStatus === 'ac';
-  const batteryBadgeGradient =
-    batteryPct <= 20 && !isCharging
-      ? 'from-[#F43F5E] to-[#E11D48] text-white shadow-[0_4px_14px_rgba(244,63,94,0.35)]'
-      : isCharging
-        ? 'from-[#22C55E] to-[#10B981] text-[#052E16] shadow-[0_4px_14px_rgba(34,197,94,0.35)]'
-        : 'from-[#38BDF8] to-[#2563EB] text-white shadow-[0_4px_14px_rgba(56,189,248,0.32)]';
+  const handleMediaSwitchOrNext = useCallback(() => {
+    if (onMediaSwitchOrNext && !standaloneWindow) {
+      onMediaSwitchOrNext();
+      return;
+    }
+    if (isTauri && standaloneWindow) {
+      if (mediaSessions.length > 1) {
+        dispatchCommand({ kind: 'media_switch_session' });
+        onNotify?.('Переключён источник медиа');
+      } else {
+        bridge.mediaCommand('next').catch(() => {});
+        onNotify?.('Следующий трек');
+      }
+      return;
+    }
+    bridge.mediaCommand('next').catch(() => {});
+  }, [dispatchCommand, isTauri, mediaSessions.length, onMediaSwitchOrNext, onNotify, standaloneWindow]);
 
+  const commitAudioPatch = useCallback(
+    (patch: Partial<AudioState>) => {
+      if (onUpdateAudio && !standaloneWindow) {
+        onUpdateAudio(patch);
+        return;
+      }
+      bridge.updateAudio(patch).catch(() => {});
+    },
+    [onUpdateAudio, standaloneWindow]
+  );
+
+  const handleVolumeChange = useCallback(
+    (nextVol: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(nextVol)));
+      setOptimisticAudio({ ...effectiveAudio, masterVolume: clamped, muted: false });
+      pendingVolumeRef.current = clamped;
+      if (audioThrottleRef.current == null) {
+        audioThrottleRef.current = window.setTimeout(() => {
+          audioThrottleRef.current = null;
+          const v = pendingVolumeRef.current;
+          pendingVolumeRef.current = null;
+          if (v !== null) {
+            commitAudioPatch({ masterVolume: v, muted: false });
+          }
+        }, 65);
+      }
+    },
+    [commitAudioPatch, effectiveAudio]
+  );
+
+  const handleVolumeToggleMute = useCallback(() => {
+    const nextMuted = !effectiveAudio.muted;
+    setOptimisticAudio({ ...effectiveAudio, muted: nextMuted });
+    commitAudioPatch({ muted: nextMuted });
+  }, [commitAudioPatch, effectiveAudio]);
+
+  const openRadioPopover = useCallback(
+    (kind: 'wifi' | 'bluetooth', widgetEl: HTMLElement | null) => {
+      setAppMenu(null);
+      setDockMenu(null);
+      setActiveRadioPopover((prev) => {
+        if (prev === kind) return null;
+        if (widgetEl && dockRef.current) {
+          const dRect = dockRef.current.getBoundingClientRect();
+          const wRect = widgetEl.getBoundingClientRect();
+          const center = wRect.left - dRect.left + wRect.width / 2;
+          const maxLeft = Math.max(120, dRect.width - 120);
+          setPopoverX(Math.max(120, Math.min(maxLeft, center)));
+        }
+        return kind;
+      });
+    },
+    []
+  );
+
+  const isWhite = dockTheme === 'white';
+  const dockShellThemeCls =
+    dockTheme === 'white'
+      ? 'bg-white/[0.84] border-white/[0.78] text-[#0F172A] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_14px_38px_rgba(15,23,42,0.18)]'
+      : dockTheme === 'liquid'
+        ? 'bg-[rgba(18,24,38,0.46)] border-white/[0.26] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.36),inset_0_-1px_0_rgba(255,255,255,0.12),0_18px_44px_rgba(0,0,0,0.46)]'
+        : 'bg-[#090B10]/92 border-white/[0.12] text-[#F2F5FB] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_16px_42px_rgba(0,0,0,0.68)]';
+
+  const popoverSurfaceCls = isWhite
+    ? 'bg-white/[0.95] border-slate-900/12 text-[#0F172A] shadow-[0_18px_46px_rgba(15,23,42,0.2)]'
+    : 'bg-[#0E121A]/[0.96] border-white/[0.14] text-[#F2F5FB] shadow-[0_18px_46px_rgba(0,0,0,0.72)]';
+
+  const dividerCls = isWhite ? 'bg-slate-900/[0.1]' : 'bg-white/[0.1]';
   const mediaIsPlaying = optimisticMediaPlaying ?? media.isPlaying;
-  const dividerCls = isLightTheme ? 'bg-slate-900/10' : 'bg-white/[0.08]';
-  const tileSurfaceCls = isLightTheme
-    ? 'bg-slate-900/[0.05] hover:bg-slate-900/[0.09] border-slate-900/[0.08]'
-    : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.07]';
-  const mutedTextCls = isLightTheme ? 'text-slate-500' : 'text-[#8B95AB]';
+
+  const renderWidgetSlot = (wId: DockWidgetId, side: 'left' | 'right', index: number, total: number) => {
+    const canMoveLeft = index > 0;
+    const canMoveRight = index < total - 1;
+
+    return (
+      <div
+        key={wId}
+        draggable={editMode}
+        onDragStart={() => {
+          if (editMode) setDraggedWidget(wId);
+        }}
+        onDragOver={(e) => {
+          if (editMode && draggedWidget && draggedWidget !== wId) {
+            e.preventDefault();
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (!editMode || !draggedWidget || draggedWidget === wId) return;
+          const bucket = side === 'left' ? leftWidgets : rightWidgets;
+          const fromIdx = bucket.indexOf(draggedWidget);
+          const toIdx = bucket.indexOf(wId);
+          if (fromIdx === -1 || toIdx === -1) return;
+          const nextBucket = [...bucket];
+          nextBucket.splice(fromIdx, 1);
+          nextBucket.splice(toIdx, 0, draggedWidget);
+          const nextAll = side === 'left' ? [...nextBucket, ...rightWidgets] : [...leftWidgets, ...nextBucket];
+          setDraggedWidget(null);
+          saveWidgets(nextAll);
+        }}
+        onDragEnd={() => setDraggedWidget(null)}
+        onContextMenu={(e) => {
+          if (wId === 'media') return; // media RMB switches player/track
+          handleDockContextMenu(e);
+        }}
+        className={`relative shrink-0 group transition-transform ${
+          editMode ? 'ring-1 ring-[#3B82F6]/50 rounded-[16px] cursor-grab active:cursor-grabbing' : ''
+        }`}
+      >
+        <DockWidgetRenderer
+          widgetId={wId}
+          dockTheme={dockTheme}
+          locale={locale}
+          controls={controls}
+          audio={effectiveAudio}
+          notes={notes}
+          timer={timer}
+          timerSec={timerSec}
+          metrics={metrics}
+          media={media}
+          mediaIsPlaying={mediaIsPlaying}
+          forecast={forecast}
+          clockNow={clockNow}
+          accentColor={accentColor}
+          wifiPopoverOpen={activeRadioPopover === 'wifi'}
+          btPopoverOpen={activeRadioPopover === 'bluetooth'}
+          onOpenTab={(tab) => dispatchCommand({ kind: 'open_tab', tab })}
+          onTimerToggle={() => dispatchCommand({ kind: 'timer_toggle' })}
+          onTimerReset={() => dispatchCommand({ kind: 'timer_reset' })}
+          onToggleWifi={handleToggleWifi}
+          onToggleBluetooth={handleToggleBluetooth}
+          onToggleWifiPopover={() => {
+            const el = dockRef.current?.querySelector(`[data-widget-anchor="${wId}"]`) as HTMLElement | null;
+            openRadioPopover('wifi', el);
+          }}
+          onToggleBtPopover={() => {
+            const el = dockRef.current?.querySelector(`[data-widget-anchor="${wId}"]`) as HTMLElement | null;
+            openRadioPopover('bluetooth', el);
+          }}
+          onMediaPlayPause={handleMediaPlayPause}
+          onMediaSwitchOrNext={handleMediaSwitchOrNext}
+          onVolumeChange={handleVolumeChange}
+          onVolumeToggleMute={handleVolumeToggleMute}
+        />
+
+        {/* Anchor marker for popovers */}
+        <span data-widget-anchor={wId} className="sr-only" aria-hidden="true" />
+
+        {/* Edit Mode Badges */}
+        {editMode && (
+          <>
+            <button
+              type="button"
+              title="Удалить виджет"
+              aria-label={`Remove ${wId}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                saveWidgets(toggleDockWidget(activeWidgets, wId));
+              }}
+              className="absolute -top-1.5 -right-1.5 z-30 w-[18px] h-[18px] rounded-full bg-[#EF4444] hover:bg-[#DC2626] text-white shadow-md flex items-center justify-center cursor-pointer transition-transform hover:scale-110"
+            >
+              <Minus className="w-2.5 h-2.5 stroke-[3]" />
+            </button>
+
+            <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+              {canMoveLeft && (
+                <button
+                  type="button"
+                  aria-label="Move left"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    saveWidgets(reorderDockWidget(activeWidgets, wId, -1, side));
+                  }}
+                  className="w-4 h-4 rounded-full bg-[#1E293B] text-white border border-white/20 flex items-center justify-center cursor-pointer hover:bg-[#3B82F6]"
+                >
+                  <ChevronLeft className="w-2.5 h-2.5" />
+                </button>
+              )}
+              {canMoveRight && (
+                <button
+                  type="button"
+                  aria-label="Move right"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    saveWidgets(reorderDockWidget(activeWidgets, wId, 1, side));
+                  }}
+                  className="w-4 h-4 rounded-full bg-[#1E293B] text-white border border-white/20 flex items-center justify-center cursor-pointer hover:bg-[#3B82F6]"
+                >
+                  <ChevronRight className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
 
   const dockBar = (
     <div
@@ -545,52 +842,219 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
+      onContextMenu={handleDockContextMenu}
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-      className={`relative w-[calc(100vw-24px)] max-w-[1460px] h-[60px] px-2.5 rounded-[20px] border backdrop-blur-2xl select-none flex items-center gap-2 transition-all duration-200 ease-out ${
-        autoHidden ? 'translate-y-[82px] opacity-0 pointer-events-none' : 'translate-y-0 opacity-100 pointer-events-auto'
-      } ${
-        isLightTheme
-          ? 'bg-[#F5F7FC]/92 border-slate-900/12 text-[#0D111A] shadow-[0_12px_34px_rgba(15,23,42,0.18)]'
-          : 'bg-[#08090C]/92 border-[rgba(200,220,255,0.12)] text-[#F2F5FB] shadow-[0_14px_40px_rgba(0,0,0,0.68)]'
-      }`}
+      className={`relative w-fit max-w-[calc(100vw-24px)] h-[56px] p-[5px] rounded-[22px] border backdrop-blur-2xl select-none flex items-center gap-[6px] transition-all duration-200 ease-out ${
+        autoHidden
+          ? 'translate-y-[84px] opacity-0 pointer-events-none'
+          : 'translate-y-0 opacity-100 pointer-events-auto'
+      } ${dockShellThemeCls}`}
     >
-      {/* Upward Context Menu inside transparent dock overlay */}
-      {contextMenu && (
+      {/* Floating Edit Mode Toolbar */}
+      {editMode && (
+        <div
+          data-dock-context-menu="true"
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute bottom-[64px] left-1/2 -translate-x-1/2 z-50 px-2 py-1.5 rounded-full border backdrop-blur-2xl flex items-center gap-1.5 pointer-events-auto ${popoverSurfaceCls}`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setEditMode(false);
+              dispatchCommand({ kind: 'open_all_widgets' });
+            }}
+            className="px-3 py-1 rounded-full bg-[#3B82F6]/18 hover:bg-[#3B82F6]/28 text-[#60A5FA] text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>{t.dock.allWidgets}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditMode(false)}
+            className="px-3 py-1 rounded-full bg-[#22C55E] hover:bg-[#16A34A] text-white text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>{t.dock.done}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Upward Wi-Fi / Bluetooth Popover */}
+      {activeRadioPopover && (
+        <div
+          data-dock-popover="true"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${popoverX}px`,
+            WebkitAppRegion: 'no-drag',
+          } as React.CSSProperties}
+          className={`absolute bottom-[64px] -translate-x-1/2 w-[238px] rounded-[18px] border p-2 backdrop-blur-2xl z-50 pointer-events-auto ${popoverSurfaceCls}`}
+        >
+          {activeRadioPopover === 'wifi' ? (
+            <>
+              <div className={`px-2 py-1.5 mb-1 border-b flex items-center justify-between ${isWhite ? 'border-slate-900/8' : 'border-white/8'}`}>
+                <span className="text-[12px] font-semibold flex items-center gap-1.5">
+                  <Wifi className="w-3.5 h-3.5 text-[#3B82F6]" />
+                  <span>Wi-Fi</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleWifi}
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                    controls.wifiEnabled
+                      ? 'bg-[#3B82F6] text-white'
+                      : isWhite
+                        ? 'bg-slate-200 text-slate-700'
+                        : 'bg-white/10 text-[#94A3B8]'
+                  }`}
+                >
+                  {controls.wifiEnabled ? 'Вкл' : 'Выкл'}
+                </button>
+              </div>
+              <div className="max-h-[168px] overflow-y-auto island-scroll space-y-0.5">
+                {controls.wifiNetworks.length === 0 ? (
+                  <div className="px-2 py-3 text-[11.5px] opacity-60 text-center">
+                    Нет доступных сетей
+                  </div>
+                ) : (
+                  controls.wifiNetworks.map((net) => (
+                    <button
+                      key={net.ssid}
+                      type="button"
+                      onClick={() => handleConnectWifi(net.ssid)}
+                      className={`w-full px-2 py-1.5 rounded-[10px] flex items-center justify-between gap-2 text-left text-[12px] cursor-pointer transition-colors ${
+                        net.connected
+                          ? 'bg-[#3B82F6]/20 text-[#60A5FA] font-semibold'
+                          : isWhite
+                            ? 'hover:bg-slate-900/[0.06]'
+                            : 'hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Wifi className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        <span className="truncate">{net.ssid}</span>
+                      </span>
+                      <span className="flex items-center gap-1 shrink-0 text-[10.5px] opacity-75 tabular-nums">
+                        {net.secured && <Lock className="w-2.5 h-2.5" />}
+                        <span>{net.signal}%</span>
+                        {net.connected && <Check className="w-3 h-3 text-[#3B82F6]" />}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className={`px-2 py-1.5 mb-1 border-b flex items-center justify-between ${isWhite ? 'border-slate-900/8' : 'border-white/8'}`}>
+                <span className="text-[12px] font-semibold flex items-center gap-1.5">
+                  <Bluetooth className="w-3.5 h-3.5 text-[#3B82F6]" />
+                  <span>Bluetooth</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleBluetooth}
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                    controls.bluetoothEnabled
+                      ? 'bg-[#3B82F6] text-white'
+                      : isWhite
+                        ? 'bg-slate-200 text-slate-700'
+                        : 'bg-white/10 text-[#94A3B8]'
+                  }`}
+                >
+                  {controls.bluetoothEnabled ? 'Вкл' : 'Выкл'}
+                </button>
+              </div>
+              <div className="max-h-[146px] overflow-y-auto island-scroll space-y-0.5">
+                {controls.bluetoothDevices.length === 0 ? (
+                  <div className="px-2 py-3 text-[11.5px] opacity-60 text-center">
+                    Устройства не найдены
+                  </div>
+                ) : (
+                  controls.bluetoothDevices.map((dev) => (
+                    <button
+                      key={dev.id}
+                      type="button"
+                      onClick={() => handleConnectBt(dev)}
+                      className={`w-full px-2 py-1.5 rounded-[10px] flex items-center justify-between gap-2 text-left text-[12px] cursor-pointer transition-colors ${
+                        dev.connected
+                          ? 'bg-[#3B82F6]/20 text-[#60A5FA] font-semibold'
+                          : isWhite
+                            ? 'hover:bg-slate-900/[0.06]'
+                            : 'hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <BluetoothKindIcon kind={dev.kind} />
+                        <span className="truncate">{dev.name}</span>
+                      </span>
+                      <span className="flex items-center gap-1 shrink-0 text-[10.5px] opacity-75 tabular-nums">
+                        {dev.batteryPct != null && <span>{dev.batteryPct}%</span>}
+                        {dev.connected && <Check className="w-3 h-3 text-[#3B82F6]" />}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+              {isTauri && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveRadioPopover(null);
+                    bridge.openBluetoothSettings().catch(() => {});
+                  }}
+                  className={`mt-1 w-full px-2 py-1.5 rounded-[10px] text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer border ${
+                    isWhite
+                      ? 'border-slate-900/10 hover:bg-slate-900/5 text-slate-600'
+                      : 'border-white/10 hover:bg-white/8 text-[#94A3B8]'
+                  }`}
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Параметры Windows</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Upward App Window Context Menu */}
+      {appMenu && (
         <div
           data-dock-context-menu="true"
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           style={{
-            left: `${contextMenu.x}px`,
+            left: `${appMenu.x}px`,
             WebkitAppRegion: 'no-drag',
           } as React.CSSProperties}
-          className={`absolute bottom-[68px] -translate-x-1/2 min-w-[164px] rounded-[14px] border p-1.5 backdrop-blur-2xl z-50 pointer-events-auto shadow-2xl ${
-            isLightTheme
-              ? 'bg-[#F8FAFF]/96 border-slate-900/14 text-[#0D111A]'
-              : 'bg-[#10131A]/96 border-[rgba(200,220,255,0.16)] text-[#F2F5FB]'
-          }`}
+          className={`absolute bottom-[64px] -translate-x-1/2 min-w-[168px] rounded-[16px] border p-1.5 backdrop-blur-2xl z-50 pointer-events-auto ${popoverSurfaceCls}`}
         >
-          <div className={`px-2 py-1 text-[10.5px] font-semibold truncate border-b mb-1 ${
-            isLightTheme ? 'text-slate-500 border-slate-900/8' : 'text-[#8B95AB] border-white/8'
-          }`}>
-            {contextMenu.label}
+          <div
+            className={`px-2.5 py-1 text-[10.5px] font-semibold truncate border-b mb-1 ${
+              isWhite ? 'text-slate-500 border-slate-900/8' : 'text-[#8B95AB] border-white/8'
+            }`}
+          >
+            {appMenu.label}
           </div>
-          {contextMenu.targetHwnd ? (
+          {appMenu.targetHwnd ? (
             <div className="flex flex-col gap-0.5">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  const entry = entries.find((x) => x.key === contextMenu.entryKey);
+                  const entry = entries.find((x) => x.key === appMenu.entryKey);
                   if (entry) handleItemClick(entry);
-                  else setContextMenu(null);
+                  else setAppMenu(null);
                 }}
-                className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-[12px] font-medium cursor-pointer transition-colors ${
-                  isLightTheme ? 'hover:bg-slate-900/8' : 'hover:bg-white/10'
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12px] font-medium cursor-pointer transition-colors ${
+                  isWhite ? 'hover:bg-slate-900/8' : 'hover:bg-white/10'
                 }`}
               >
-                {contextMenu.isMinimized ? (
+                {appMenu.isMinimized ? (
                   <>
                     <Maximize2 className="w-3.5 h-3.5 text-[#38BDF8]" />
                     <span>Развернуть</span>
@@ -606,30 +1070,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (contextMenu.targetHwnd) {
-                    handleCloseWindow(contextMenu.targetHwnd);
-                  }
+                  if (appMenu.targetHwnd) handleCloseWindow(appMenu.targetHwnd);
                 }}
-                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-[12px] font-medium text-[#FB7185] hover:bg-[#F43F5E]/15 cursor-pointer transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12px] font-medium text-[#FB7185] hover:bg-[#F43F5E]/15 cursor-pointer transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>Закрыть</span>
               </button>
             </div>
-          ) : contextMenu.shortcutTarget ? (
+          ) : appMenu.shortcutTarget ? (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                const target = contextMenu.shortcutTarget;
-                setContextMenu(null);
+                const target = appMenu.shortcutTarget;
+                setAppMenu(null);
                 if (target) {
                   bridge.launchShortcut(target).catch(() => {});
                   window.setTimeout(refreshWindows, 650);
                 }
               }}
-              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-[12px] font-medium cursor-pointer transition-colors ${
-                isLightTheme ? 'hover:bg-slate-900/8' : 'hover:bg-white/10'
+              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12px] font-medium cursor-pointer transition-colors ${
+                isWhite ? 'hover:bg-slate-900/8' : 'hover:bg-white/10'
               }`}
             >
               <Play className="w-3.5 h-3.5 text-[#22C55E]" />
@@ -639,398 +1101,191 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div>
       )}
 
-      {/* 1. Left Battery / Status Tile */}
-      <button
-        type="button"
-        title={isCharging ? `Питание / Зарядка · ${batteryPct}%` : `Батарея · ${batteryPct}%`}
-        onClick={(e) => {
-          e.stopPropagation();
-          dispatchCommand({ kind: 'open_tab', tab: 'controls' });
-        }}
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`h-[42px] px-2.5 rounded-[13px] bg-gradient-to-br ${batteryBadgeGradient} flex items-center gap-1 shrink-0 cursor-pointer pointer-events-auto transition-transform hover:scale-[1.03] active:scale-95`}
-      >
-        {isCharging ? (
-          <BatteryCharging className="w-4 h-4 shrink-0" />
-        ) : (
-          <Battery className="w-4 h-4 shrink-0" />
-        )}
-        <span className="text-[12.5px] font-bold tabular-nums leading-none">{batteryPct}%</span>
-      </button>
-
-      {/* 2. Mini Notes Widget */}
-      <button
-        type="button"
-        title={`Заметки: ${notePreview.title} — ${notePreview.subtitle}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          dispatchCommand({ kind: 'open_tab', tab: 'note' });
-        }}
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`hidden xl:flex h-[42px] w-[144px] px-2.5 rounded-[13px] border items-center gap-2 text-left shrink-0 cursor-pointer pointer-events-auto transition-colors ${tileSurfaceCls}`}
-      >
-        <div className="w-6 h-6 rounded-[8px] bg-[#F5A623]/18 text-[#F5A623] flex items-center justify-center shrink-0">
-          <StickyNote className="w-3.5 h-3.5" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] font-semibold truncate">{notePreview.title}</span>
-            {notePreview.openTasks > 0 && (
-              <span className="text-[9.5px] font-bold px-1 rounded bg-[#F5A623]/20 text-[#F5A623] tabular-nums shrink-0">
-                {notePreview.openTasks}
-              </span>
-            )}
-          </div>
-          <div className={`text-[10px] truncate ${mutedTextCls}`}>{notePreview.subtitle}</div>
-        </div>
-      </button>
-
-      {/* 3. Mini Focus Timer Widget */}
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`hidden md:flex h-[42px] px-2.5 rounded-[13px] border items-center gap-2 shrink-0 pointer-events-auto transition-colors ${
-          timer.running
-            ? 'bg-[#F43F5E]/12 border-[#F43F5E]/55'
-            : isLightTheme
-              ? 'bg-slate-900/[0.04] border-[#F43F5E]/35'
-              : 'bg-white/[0.04] border-[#F43F5E]/38'
-        }`}
-      >
-        <button
-          type="button"
-          title={`${timer.label} — открыть таймер`}
-          onClick={(e) => {
-            e.stopPropagation();
-            dispatchCommand({ kind: 'open_tab', tab: 'note' });
-          }}
-          className="text-left cursor-pointer pr-0.5"
+      {/* Upward Dock Bar Context Menu (Edit Mode, All Widgets, Themes) */}
+      {dockMenu && (
+        <div
+          data-dock-context-menu="true"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${dockMenu.x}px`,
+            WebkitAppRegion: 'no-drag',
+          } as React.CSSProperties}
+          className={`absolute bottom-[64px] -translate-x-1/2 w-[212px] rounded-[18px] border p-1.5 backdrop-blur-2xl z-50 pointer-events-auto ${popoverSurfaceCls}`}
         >
-          <div className="text-[13px] font-bold tabular-nums leading-tight">
-            {formatDockDuration(timerSec)}
-          </div>
-          <div className={`text-[9.5px] leading-tight truncate max-w-[54px] ${mutedTextCls}`}>
-            {timer.label || 'Фокус'}
-          </div>
-        </button>
-
-        <div className="flex items-center gap-1">
           <button
             type="button"
-            title={timer.running ? 'Пауза' : 'Старт'}
-            aria-label={timer.running ? 'Пауза таймера' : 'Запустить таймер'}
-            onClick={(e) => {
-              e.stopPropagation();
-              dispatchCommand({ kind: 'timer_toggle' });
+            onClick={() => {
+              setDockMenu(null);
+              setEditMode((v) => !v);
             }}
-            className={`w-6 h-6 rounded-[8px] flex items-center justify-center cursor-pointer transition-colors ${
-              timer.running
-                ? 'bg-[#F43F5E] text-white hover:bg-[#E11D48]'
-                : isLightTheme
-                  ? 'bg-slate-900/10 hover:bg-slate-900/18 text-[#0D111A]'
-                  : 'bg-white/10 hover:bg-white/18 text-[#F2F5FB]'
+            className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12px] font-medium cursor-pointer transition-colors ${
+              isWhite ? 'hover:bg-slate-900/8' : 'hover:bg-white/10'
             }`}
           >
-            {timer.running ? (
-              <Pause className="w-3 h-3 fill-current" />
+            <Pencil className="w-3.5 h-3.5 text-[#60A5FA]" />
+            <span>{editMode ? t.dock.done : t.dock.editWidgets}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDockMenu(null);
+              dispatchCommand({ kind: 'open_all_widgets' });
+            }}
+            className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-[12px] font-medium cursor-pointer transition-colors ${
+              isWhite ? 'hover:bg-slate-900/8' : 'hover:bg-white/10'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-[#A78BFA]" />
+            <span>{t.dock.allWidgets}</span>
+          </button>
+
+          <div
+            className={`my-1 border-t pt-1.5 px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider ${
+              isWhite ? 'border-slate-900/8 text-slate-400' : 'border-white/8 text-[#64748B]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1">
+              <SlidersHorizontal className="w-3 h-3" />
+              {t.dock.themeLabel}
+            </span>
+          </div>
+
+          <div className="space-y-0.5">
+            {(['midnight', 'liquid', 'white'] as DockThemeId[]).map((thId) => {
+              const active = dockTheme === thId;
+              return (
+                <button
+                  key={thId}
+                  type="button"
+                  onClick={() => saveTheme(thId)}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[10px] text-[12px] cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#3B82F6]/20 text-[#60A5FA] font-semibold'
+                      : isWhite
+                        ? 'hover:bg-slate-900/8'
+                        : 'hover:bg-white/10'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full border ${
+                        thId === 'midnight'
+                          ? 'bg-[#090B10] border-white/30'
+                          : thId === 'liquid'
+                            ? 'bg-gradient-to-br from-sky-400/60 to-indigo-500/60 border-white/60'
+                            : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    <span>{t.dock.themes[thId]}</span>
+                  </span>
+                  {active && <Check className="w-3.5 h-3.5 text-[#3B82F6]" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* LEFT WIDGETS */}
+      {leftWidgets.map((wId, idx) => renderWidgetSlot(wId, 'left', idx, leftWidgets.length))}
+
+      {leftWidgets.length > 0 && (
+        <div aria-hidden="true" className={`w-px h-6 shrink-0 ${dividerCls}`} />
+      )}
+
+      {/* CENTER APPS ZONE (Launcher Grid + Borderless Rich Icons) */}
+      <div className="min-w-0 flex items-center gap-[3px] overflow-x-auto no-scrollbar px-0.5">
+        <button
+          type="button"
+          title={t.dock.launcherTitle}
+          aria-label={t.dock.launcherTitle}
+          onClick={(e) => {
+            e.stopPropagation();
+            closeAllMenus();
+            dispatchCommand({ kind: 'open_command_bar' });
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className={`w-[36px] h-[42px] rounded-[13px] flex items-center justify-center shrink-0 cursor-pointer pointer-events-auto transition-all duration-150 hover:-translate-y-0.5 active:scale-95 ${
+            isWhite ? 'hover:bg-slate-900/[0.07]' : 'hover:bg-white/[0.08]'
+          }`}
+        >
+          <DockLauncherGridIcon isWhite={isWhite} className="w-[18px] h-[18px]" />
+        </button>
+
+        {entries.map((entry) => (
+          <button
+            key={entry.key}
+            type="button"
+            title={entry.tooltip}
+            aria-label={entry.label}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleItemClick(entry);
+            }}
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              if (e.button === 1) e.preventDefault();
+            }}
+            onAuxClick={(e) => {
+              if (e.button !== 1) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const targetWin =
+                entry.windows.find((w) => w.isActive && !w.isMinimized) || entry.windows[0];
+              if (targetWin) handleCloseWindow(targetWin.hwnd);
+            }}
+            onContextMenu={(e) => handleItemContextMenu(e, entry)}
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className={`group relative w-[38px] h-[42px] rounded-[13px] flex items-center justify-center shrink-0 cursor-pointer pointer-events-auto transition-all duration-150 hover:-translate-y-0.5 active:scale-95 ${
+              entry.isActive
+                ? 'ring-1 ring-[#3B82F6]/80 shadow-[0_0_12px_rgba(59,130,246,0.35)] bg-[#3B82F6]/[0.09]'
+                : isWhite
+                  ? 'hover:bg-slate-900/[0.06]'
+                  : 'hover:bg-white/[0.07]'
+            } ${entry.allMinimized ? 'opacity-72' : 'opacity-100'}`}
+          >
+            {entry.iconUrl ? (
+              <img
+                src={entry.iconUrl}
+                alt={entry.label}
+                draggable={false}
+                className="w-[27px] h-[27px] object-contain pointer-events-none select-none drop-shadow-[0_2px_6px_rgba(0,0,0,0.35)]"
+              />
             ) : (
-              <Play className="w-3 h-3 fill-current ml-0.5" />
+              <DockAppVectorIcon
+                iconKey={entry.iconKey}
+                exeHint={entry.exeHint}
+                label={entry.label}
+                className="w-[27px] h-[27px] pointer-events-none select-none drop-shadow-[0_2px_6px_rgba(0,0,0,0.3)]"
+              />
+            )}
+
+            {entry.isRunning && (
+              <span
+                aria-hidden="true"
+                className={`absolute bottom-[2px] left-1/2 -translate-x-1/2 rounded-full pointer-events-none transition-all duration-150 ${
+                  entry.isActive
+                    ? 'w-[7px] h-[3.5px] bg-[#3B82F6] shadow-[0_0_7px_rgba(59,130,246,0.95)]'
+                    : 'w-[4px] h-[4px] bg-[#3B82F6]/85 shadow-[0_0_5px_rgba(59,130,246,0.75)]'
+                }`}
+              />
             )}
           </button>
-          <button
-            type="button"
-            title="Сброс таймера"
-            aria-label="Сброс таймера"
-            onClick={(e) => {
-              e.stopPropagation();
-              dispatchCommand({ kind: 'timer_reset' });
-            }}
-            className={`w-6 h-6 rounded-[8px] flex items-center justify-center cursor-pointer transition-colors ${
-              isLightTheme
-                ? 'hover:bg-slate-900/10 text-slate-600'
-                : 'hover:bg-white/10 text-[#94A3B8] hover:text-[#F2F5FB]'
-            }`}
-          >
-            <RotateCcw className="w-3 h-3" />
-          </button>
-        </div>
-      </div>
-
-      {/* 4. Quick Toggles (Wi-Fi & Bluetooth) */}
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`flex h-[42px] px-1 rounded-[13px] border items-center gap-1 shrink-0 pointer-events-auto ${
-          isLightTheme
-            ? 'bg-slate-900/[0.04] border-slate-900/[0.08]'
-            : 'bg-white/[0.04] border-white/[0.07]'
-        }`}
-      >
-        <button
-          type="button"
-          title={
-            controls.wifiEnabled
-              ? `Wi-Fi включён${controls.wifiSsid ? ` · ${controls.wifiSsid}` : ''}`
-              : 'Wi-Fi выключен'
-          }
-          aria-label="Переключить Wi-Fi"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleToggleWifi();
-          }}
-          className={`w-8 h-8 rounded-[9px] flex items-center justify-center cursor-pointer transition-all ${
-            controls.wifiEnabled
-              ? 'bg-[#2563EB]/25 text-[#60A5FA] ring-1 ring-[#3B82F6]/40'
-              : isLightTheme
-                ? 'text-slate-500 hover:bg-slate-900/8'
-                : 'text-[#64748B] hover:bg-white/8 hover:text-[#CBD5E1]'
-          }`}
-        >
-          <Wifi className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          title={controls.bluetoothEnabled ? 'Bluetooth включён' : 'Bluetooth выключен'}
-          aria-label="Переключить Bluetooth"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleToggleBluetooth();
-          }}
-          className={`w-8 h-8 rounded-[9px] flex items-center justify-center cursor-pointer transition-all ${
-            controls.bluetoothEnabled
-              ? 'bg-[#6366F1]/25 text-[#818CF8] ring-1 ring-[#6366F1]/40'
-              : isLightTheme
-                ? 'text-slate-500 hover:bg-slate-900/8'
-                : 'text-[#64748B] hover:bg-white/8 hover:text-[#CBD5E1]'
-          }`}
-        >
-          <Bluetooth className="w-4 h-4" />
-        </button>
-      </div>
-
-      <div aria-hidden="true" className={`w-px h-7 shrink-0 ${dividerCls}`} />
-
-      {/* 5. Apps Zone (Pinned Shortcuts + Open Windows) */}
-      <div className="flex-1 min-w-0 flex items-center justify-center gap-1.5 overflow-hidden px-0.5">
-        {entries.length === 0 ? (
-          <span className={`text-[11px] truncate ${mutedTextCls}`}>Нет открытых окон</span>
-        ) : (
-          entries.map((entry) => {
-            const dotColor = entry.isActive ? accentColor || '#6E87FF' : '#94A3B8';
-            return (
-              <button
-                key={entry.key}
-                type="button"
-                title={entry.tooltip}
-                aria-label={entry.label}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleItemClick(entry);
-                }}
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button !== 1) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const targetWin =
-                    entry.windows.find((w) => w.isActive && !w.isMinimized) || entry.windows[0];
-                  if (targetWin) {
-                    handleCloseWindow(targetWin.hwnd);
-                  }
-                }}
-                onContextMenu={(e) => handleItemContextMenu(e, entry)}
-                onPointerDown={(e) => e.stopPropagation()}
-                style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-                className={`group relative w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 transition-all duration-150 cursor-pointer pointer-events-auto hover:-translate-y-0.5 active:scale-95 ${
-                  entry.isActive
-                    ? isLightTheme
-                      ? 'bg-[#DCE3F2] ring-1 ring-slate-900/14'
-                      : 'bg-[#1D2230] ring-1 ring-[rgba(200,220,255,0.2)]'
-                    : isLightTheme
-                      ? 'bg-[#E8ECF6]/80 hover:bg-[#DCE3F2]'
-                      : 'bg-[#13161E]/85 hover:bg-[#1C212E]'
-                } ${entry.allMinimized ? 'opacity-75' : 'opacity-100'}`}
-              >
-                {entry.iconUrl ? (
-                  <img
-                    src={entry.iconUrl}
-                    alt={entry.label}
-                    draggable={false}
-                    className="w-[21px] h-[21px] object-contain pointer-events-none select-none"
-                  />
-                ) : (
-                  <DockFallbackIcon
-                    iconKey={entry.iconKey}
-                    exeHint={entry.exeHint}
-                    label={entry.label}
-                    isLightTheme={isLightTheme}
-                  />
-                )}
-
-                {entry.isRunning && (
-                  <span
-                    aria-hidden="true"
-                    className={`absolute bottom-[2.5px] left-1/2 -translate-x-1/2 rounded-full transition-all duration-150 pointer-events-none ${
-                      entry.isActive ? 'w-3 h-[3px]' : 'w-1 h-1 opacity-75'
-                    }`}
-                    style={{ backgroundColor: dotColor }}
-                  />
-                )}
-              </button>
-            );
-          })
-        )}
-      </div>
-
-      <div aria-hidden="true" className={`hidden lg:block w-px h-7 shrink-0 ${dividerCls}`} />
-
-      {/* 6. Mini PC Monitor (CPU / RAM / GPU) */}
-      <button
-        type="button"
-        title={`Система · CPU ${Math.round(metrics.cpuPct)}% · RAM ${Math.round(metrics.ramPct)}% · GPU ${Math.round(metrics.gpuPct)}%`}
-        onClick={(e) => {
-          e.stopPropagation();
-          dispatchCommand({ kind: 'open_tab', tab: 'controls' });
-        }}
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`hidden lg:flex h-[42px] px-2.5 rounded-[13px] border flex-col justify-center gap-[3px] w-[114px] shrink-0 cursor-pointer pointer-events-auto transition-colors ${tileSurfaceCls}`}
-      >
-        {[
-          { label: 'CPU', pct: Math.round(metrics.cpuPct) },
-          { label: 'RAM', pct: Math.round(metrics.ramPct) },
-          { label: 'GPU', pct: Math.round(metrics.gpuPct) },
-        ].map((row) => (
-          <div key={row.label} className="flex items-center gap-1.5 text-[9.5px] leading-none">
-            <span className={`w-[22px] text-left font-semibold ${mutedTextCls}`}>{row.label}</span>
-            <div
-              className={`flex-1 h-[4px] rounded-full overflow-hidden ${
-                isLightTheme ? 'bg-slate-900/12' : 'bg-white/10'
-              }`}
-            >
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.max(4, Math.min(100, row.pct))}%`,
-                  backgroundColor: getLoadColor(row.pct),
-                }}
-              />
-            </div>
-            <span className="w-[24px] text-right font-semibold tabular-nums">{row.pct}%</span>
-          </div>
         ))}
-      </button>
-
-      {/* 7a. Mini Now-Playing Media Tile */}
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`hidden sm:flex h-[42px] w-[154px] px-1.5 rounded-[13px] border items-center gap-2 shrink-0 pointer-events-auto transition-colors ${tileSurfaceCls}`}
-      >
-        <button
-          type="button"
-          title={media.title ? `${media.title} — ${media.artist}` : 'Открыть плеер'}
-          onClick={(e) => {
-            e.stopPropagation();
-            dispatchCommand({ kind: 'open_tab', tab: 'home' });
-          }}
-          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-        >
-          {media.coverUrl ? (
-            <img
-              src={media.coverUrl}
-              alt={media.title || 'Cover'}
-              draggable={false}
-              className="w-[30px] h-[30px] rounded-[8px] object-cover shrink-0 bg-black/30"
-            />
-          ) : (
-            <div
-              className="w-[30px] h-[30px] rounded-[8px] flex items-center justify-center shrink-0"
-              style={{ backgroundColor: `${media.accentColor || accentColor || '#6E87FF'}28` }}
-            >
-              <Music
-                className="w-3.5 h-3.5"
-                style={{ color: media.accentColor || accentColor || '#6E87FF' }}
-              />
-            </div>
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-semibold truncate leading-tight">
-              {media.title || 'Не играет'}
-            </div>
-            <div className={`text-[9.5px] truncate leading-tight ${mutedTextCls}`}>
-              {media.artist || media.sourceApp || 'Плеер'}
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          title={mediaIsPlaying ? 'Пауза' : 'Воспроизвести'}
-          aria-label={mediaIsPlaying ? 'Пауза медиа' : 'Воспроизвести медиа'}
-          onClick={(e) => {
-            e.stopPropagation();
-            handleMediaPlayPause();
-          }}
-          className={`w-7 h-7 rounded-[9px] flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-            mediaIsPlaying
-              ? 'bg-white text-[#08090C] hover:bg-white/90'
-              : isLightTheme
-                ? 'bg-slate-900/10 hover:bg-slate-900/18 text-[#0D111A]'
-                : 'bg-white/10 hover:bg-white/18 text-[#F2F5FB]'
-          }`}
-        >
-          {mediaIsPlaying ? (
-            <Pause className="w-3.5 h-3.5 fill-current" />
-          ) : (
-            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-          )}
-        </button>
       </div>
 
-      {/* 7b. Date, Clock & Weather */}
-      <button
-        type="button"
-        title={
-          forecast
-            ? `${forecast.city.name} · ${Math.round(forecast.currentTempC)}° · ${forecast.conditionLabel}`
-            : 'Открыть погоду'
-        }
-        onClick={(e) => {
-          e.stopPropagation();
-          dispatchCommand({ kind: 'open_tab', tab: 'weather' });
-        }}
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className={`h-[42px] px-2.5 rounded-[13px] border flex items-center gap-2 shrink-0 cursor-pointer pointer-events-auto transition-colors ${tileSurfaceCls}`}
-      >
-        <div className="text-right leading-tight">
-          <div className="text-[12.5px] font-bold tabular-nums">{formatClockTime(clockNow)}</div>
-          <div className={`text-[9.5px] leading-tight ${mutedTextCls}`}>
-            {formatClockDate(clockNow)}
-          </div>
-        </div>
-        <div aria-hidden="true" className={`w-px h-5 ${dividerCls}`} />
-        <div className="flex items-center gap-1">
-          <DockWeatherGlyph code={forecast?.conditionCode} isNight={forecast?.isNight} />
-          <span className="text-[12px] font-bold tabular-nums">
-            {forecast ? `${Math.round(forecast.currentTempC)}°` : '—°'}
-          </span>
-        </div>
-      </button>
+      {rightWidgets.length > 0 && (
+        <div aria-hidden="true" className={`w-px h-6 shrink-0 ${dividerCls}`} />
+      )}
+
+      {/* RIGHT WIDGETS */}
+      {rightWidgets.map((wId, idx) => renderWidgetSlot(wId, 'right', idx, rightWidgets.length))}
     </div>
   );
 

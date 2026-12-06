@@ -27,6 +27,7 @@ import type {
   AiProviderId,
   AudioState,
   CharacterReaction,
+  DockThemeId,
   IslandSettings,
   IslandTabId,
   LivePillStateId,
@@ -37,6 +38,7 @@ import type { Translations } from '../i18n/translations';
 import { CHARACTER_CATALOG, CharacterRenderer } from './CharacterRenderer';
 import { LiquidEdgeCanvas } from './LiquidEdgeCanvas';
 import { bridge, isTauriRuntime } from '../lib/bridge';
+import { normalizeDockTheme } from '../lib/pureLogic';
 
 interface SettingsModalProps {
   initialSection?: SettingsSectionId;
@@ -533,6 +535,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }`}
                       >
                         {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium">{t.dock.themeLabel}</div>
+                    <div className={`text-[12px] ${th.muted}`}>LumaBar glass style</div>
+                  </div>
+                  <div className={`inline-flex p-1 rounded-xl ${th.segWrap}`}>
+                    {(['midnight', 'liquid', 'white'] as DockThemeId[]).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => onUpdateSettings({ dockTheme: code })}
+                        className={`px-3 py-1 rounded-lg text-[12px] cursor-pointer ${
+                          normalizeDockTheme(settings.dockTheme) === code ? th.segActive : th.segIdle
+                        }`}
+                      >
+                        {t.dock.themes[code]}
                       </button>
                     ))}
                   </div>

@@ -42,6 +42,13 @@ import {
   computeDockTimerRemaining,
   formatDockDuration,
   resolveNextDockWindowAction,
+  DEFAULT_DOCK_WIDGETS,
+  normalizeDockTheme,
+  normalizeDockWidgets,
+  toggleDockWidget,
+  splitDockWidgetsBySide,
+  reorderDockWidget,
+  computeYearProgressMetrics,
 } from './pureLogic';
 import { resolveLocale } from '../i18n/translations';
 import type { AudioState, IslandSettings, SystemControlsState, WallpaperItem } from '../types/island';
@@ -649,4 +656,38 @@ test('computeDockTimerRemaining and resolveNextDockWindowAction handle repeat cl
   ];
   assert.deepEqual(resolveNextDockWindowAction(inactiveSingle), { action: 'focus', targetHwnd: 111 });
 });
+
+test('dock widget helpers normalize, toggle, split by side, and reorder cleanly', () => {
+  assert.equal(normalizeDockTheme('liquid'), 'liquid');
+  assert.equal(normalizeDockTheme('white'), 'white');
+  assert.equal(normalizeDockTheme('unknown'), 'midnight');
+
+  assert.deepEqual(normalizeDockWidgets(undefined), DEFAULT_DOCK_WIDGETS);
+  assert.deepEqual(normalizeDockWidgets(['media', 'invalid', 'media', 'clock']), ['media', 'clock']);
+
+  const toggledOff = toggleDockWidget(['media', 'volume', 'clock'], 'volume');
+  assert.deepEqual(toggledOff, ['media', 'clock']);
+  const toggledOn = toggleDockWidget(toggledOff, 'battery');
+  assert.deepEqual(toggledOn, ['media', 'clock', 'battery']);
+
+  const split = splitDockWidgetsBySide(['media', 'clock', 'volume', 'notes', 'focus']);
+  assert.deepEqual(split.left, ['media', 'volume', 'focus']);
+  assert.deepEqual(split.right, ['clock', 'notes']);
+
+  const moved = reorderDockWidget(['media', 'volume', 'focus', 'notes', 'clock'], 'volume', -1, 'left');
+  assert.deepEqual(moved, ['volume', 'media', 'focus', 'notes', 'clock']);
+});
+
+test('computeYearProgressMetrics calculates leap/non-leap year completion accurately', () => {
+  const jan1 = computeYearProgressMetrics(new Date(2026, 0, 1), 36);
+  assert.equal(jan1.dayOfYear, 1);
+  assert.equal(jan1.totalDays, 365);
+  assert.equal(jan1.yearPct, 1);
+
+  const dec6 = computeYearProgressMetrics(new Date(2026, 11, 6), 36);
+  assert.equal(dec6.dayOfYear, 340);
+  assert.equal(dec6.yearPct, 93);
+  assert.ok(dec6.filledDots >= 32 && dec6.filledDots <= 35);
+});
+
 

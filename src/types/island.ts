@@ -445,6 +445,8 @@ export interface IslandSettings {
   activeWallpaperKind?: WallpaperKind;
   wallpaperSyncAccent?: boolean;
   wallpaperMonitorIndex?: number | null;
+  dockTheme?: DockThemeId;
+  dockWidgets?: DockWidgetId[];
   ai: AiProviderConfig;
   stt: VoiceToTextConfig;
   hotkeys: HotkeyBinding[];
@@ -559,10 +561,34 @@ export interface DragShiftResultPayload {
   folderPath?: string;
 }
 
+export type DockThemeId = 'midnight' | 'liquid' | 'white';
+
+export type DockWidgetId =
+  | 'media'
+  | 'volume'
+  | 'wifi'
+  | 'bluetooth'
+  | 'focus'
+  | 'notes'
+  | 'stats'
+  | 'progress'
+  | 'clock'
+  | 'battery';
+
+export type DockWidgetCategory =
+  | 'all'
+  | 'clocks'
+  | 'productivity'
+  | 'system'
+  | 'media';
+
 export type DockCommandPayload =
   | { kind: 'open_tab'; tab: IslandTabId }
   | { kind: 'timer_toggle' }
-  | { kind: 'timer_reset' };
+  | { kind: 'timer_reset' }
+  | { kind: 'open_command_bar' }
+  | { kind: 'open_all_widgets' }
+  | { kind: 'media_switch_session' };
 
 export interface DockSnapshotPayload {
   timer?: TimerState;
@@ -570,5 +596,9 @@ export interface DockSnapshotPayload {
   notes?: NoteFolder[];
   metrics?: SystemMetrics;
   media?: MediaTrackState;
+  mediaSessions?: MediaTrackState[];
+  audio?: AudioState;
+  controls?: SystemControlsState;
 }
+
 

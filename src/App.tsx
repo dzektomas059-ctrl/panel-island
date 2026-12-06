@@ -32,15 +32,19 @@ import {
   applySettingsPatch,
   computeDockTimerRemaining,
   computeIslandHitAndPull,
+  DEFAULT_DOCK_WIDGETS,
   formatFileSizeDelta,
   formatUptimeLabel,
   mergeMissingHotkeys,
   mergeUniqueById,
+  normalizeDockTheme,
+  normalizeDockWidgets,
   resolveActivePillState,
   shallowEqualMedia,
   shallowEqualMetrics,
   shouldHoverOpenIsland,
   shouldScheduleAutoCloseOnDomLeave,
+  toggleDockWidget,
   type IslandRect,
 } from './lib/pureLogic';
 import { bridge, isTauriRuntime } from './lib/bridge';
@@ -62,6 +66,7 @@ import { ScreenOverlay } from './components/ScreenOverlay';
 import { WallpaperOverlay } from './components/WallpaperOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { BottomDock } from './components/BottomDock';
+import { AllWidgetsModal } from './components/dock/AllWidgetsModal';
 
 const DEFAULT_MEDIA: MediaTrackState = {
   id: 'track-idle',
@@ -193,6 +198,8 @@ const FALLBACK_SETTINGS: IslandSettings = {
   homeShowActions: true,
   homeShowLauncher: true,
   githubRepo: 'exuupery/island',
+  dockTheme: 'midnight',
+  dockWidgets: DEFAULT_DOCK_WIDGETS,
   ai: {
     provider: 'groq',
     baseUrl: 'https://api.groq.com/openai/v1',
@@ -268,6 +275,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(isSettingsWindow);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(initialSectionParam);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [allWidgetsOpen, setAllWidgetsOpen] = useState(false);
   const [overlayMode, setOverlayMode] = useState<SelectionOverlayMode | null>(null);
   const [wallpaperOpen, setWallpaperOpen] = useState(false);
 
@@ -380,6 +388,8 @@ export default function App() {
   metricsRef.current = metrics;
   const mediaRef = useRef(media);
   mediaRef.current = media;
+  const mediaSessionsRef = useRef(mediaSessions);
+  mediaSessionsRef.current = mediaSessions;
 
   const stateRefs = useRef({
     expanded: false,
@@ -400,7 +410,7 @@ export default function App() {
     throughMode: Boolean(settings?.throughMode),
     hoverOpenDelayMs: settings?.hoverOpenDelayMs ?? 105,
     scalePct: settings?.scalePct ?? 100,
-    modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData) || wallpaperOpen,
+    modalOpen: settingsOpen || commandOpen || allWidgetsOpen || Boolean(overlayMode) || Boolean(taskMgrData) || wallpaperOpen,
     hasActiveCard: Boolean(activeCard),
   };
 
@@ -1871,7 +1881,9 @@ export default function App() {
             if (snap.forecast !== undefined) setForecast(snap.forecast);
             if (Array.isArray(snap.notes)) setNotes(snap.notes);
             if (snap.metrics) applyMetricsSafely(snap.metrics);
-            if (snap.media) applyMediaSafely(snap.media);
+            if (snap.media) applyMediaSafely(snap.media, snap.mediaSessions);
+            if (snap.audio) setAudio(snap.audio);
+            if (snap.controls) setControls(snap.controls);
           }),
           reg<Record<string, unknown>>('island://dock-request-snapshot', () => {
             if (isAuxiliaryWindow) return;
@@ -1882,6 +1894,9 @@ export default function App() {
                 notes: notesRef.current,
                 metrics: metricsRef.current,
                 media: mediaRef.current,
+                mediaSessions: mediaSessionsRef.current,
+                audio: audioRef.current ?? undefined,
+                controls: controlsRef.current ?? undefined,
               })
               .catch(() => {});
           }),
@@ -1896,6 +1911,14 @@ export default function App() {
               handleToggleTimer();
             } else if (cmd.kind === 'timer_reset') {
               handleResetTimer();
+            } else if (cmd.kind === 'open_command_bar') {
+              setIslandHidden(false);
+              setCommandOpen(true);
+            } else if (cmd.kind === 'open_all_widgets') {
+              setIslandHidden(false);
+              setAllWidgetsOpen(true);
+            } else if (cmd.kind === 'media_switch_session') {
+              switchMediaSession();
             }
           }),
         ]);
@@ -1918,25 +1941,34 @@ export default function App() {
     isTauri,
     pushLiveCard,
     showToast,
+    switchMediaSession,
   ]);
 
   // Seed initial metrics & media once in standalone Dock window, then rely solely on Rust/main events
   useEffect(() => {
     if (!isTauri || !isDockWindow) return;
     bridge.getSystemMetrics().then(applyMetricsSafely).catch(() => {});
-    bridge
-      .getSmtcMedia()
-      .then((track) => {
-        if (track && track.title) applyMediaSafely(track);
+    Promise.all([bridge.getSmtcMedia(), bridge.getSmtcSessions()])
+      .then(([track, sessions]) => {
+        if (track && track.title) applyMediaSafely(track, sessions);
       })
       .catch(() => {});
   }, [applyMediaSafely, applyMetricsSafely, isDockWindow, isTauri]);
 
-  // Push timer, forecast & notes updates from main Island to standalone Dock window via events
+  // Push timer, forecast, notes, audio & controls updates from main Island to standalone Dock window via events
   useEffect(() => {
     if (!isTauri || isAuxiliaryWindow || !loaded) return;
-    bridge.syncDockSnapshot({ timer, forecast, notes }).catch(() => {});
-  }, [forecast, isAuxiliaryWindow, isTauri, loaded, notes, timer]);
+    bridge
+      .syncDockSnapshot({
+        timer,
+        forecast,
+        notes,
+        audio: audio ?? undefined,
+        controls: controls ?? undefined,
+        mediaSessions,
+      })
+      .catch(() => {});
+  }, [audio, controls, forecast, isAuxiliaryWindow, isTauri, loaded, mediaSessions, notes, timer]);
 
   // Dynamic keyboard shortcuts in Web preview & Escape closing
   useEffect(() => {
@@ -1944,6 +1976,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (isSettingsWindow) {
           bridge.closeLazySettingsWindow().catch(() => {});
+        } else if (allWidgetsOpen) {
+          setAllWidgetsOpen(false);
         } else if (wallpaperOpen) {
           setWallpaperOpen(false);
         } else if (overlayMode) {
@@ -2152,7 +2186,7 @@ export default function App() {
     bridge
       .syncIslandWindowState({
         expanded,
-        modalOpen: settingsOpen || commandOpen || Boolean(overlayMode) || Boolean(taskMgrData) || wallpaperOpen,
+        modalOpen: settingsOpen || commandOpen || allWidgetsOpen || Boolean(overlayMode) || Boolean(taskMgrData) || wallpaperOpen,
         throughMode: settings.throughMode,
         hasLiveCard: Boolean(activeCard),
         collapsedWidth,
@@ -2162,6 +2196,7 @@ export default function App() {
       .catch(() => {});
   }, [
     activeCard,
+    allWidgetsOpen,
     collapsedHeight,
     collapsedWidth,
     commandOpen,
@@ -2175,10 +2210,10 @@ export default function App() {
     wallpaperOpen,
   ]);
 
-  // Allow keyboard input when CommandBar, WallpaperOverlay, or editable inputs inside expanded Island are active
+  // Allow keyboard input when CommandBar, WallpaperOverlay, AllWidgetsModal, or editable inputs inside expanded Island are active
   useEffect(() => {
     if (!isTauri || isAuxiliaryWindow) return;
-    if (commandOpen || wallpaperOpen) {
+    if (commandOpen || wallpaperOpen || allWidgetsOpen) {
       bridge.setWindowInteractiveFocus(true).catch(() => {});
     } else if (!expanded && !overlayMode) {
       bridge.setWindowInteractiveFocus(false).catch(() => {});
@@ -2191,7 +2226,7 @@ export default function App() {
     };
     window.addEventListener('focusin', onFocusIn);
     return () => window.removeEventListener('focusin', onFocusIn);
-  }, [commandOpen, expanded, isAuxiliaryWindow, isTauri, overlayMode, wallpaperOpen]);
+  }, [allWidgetsOpen, commandOpen, expanded, isAuxiliaryWindow, isTauri, overlayMode, wallpaperOpen]);
 
   if (!loaded || !settings || !controls || !audio || !activeCity) {
     if (isSettingsWindow) {
@@ -2234,15 +2269,22 @@ export default function App() {
       <BottomDock
         shortcuts={shortcuts}
         controls={controls}
+        audio={audio}
         notes={notes}
         timer={timer}
         metrics={metrics}
         media={media}
+        mediaSessions={mediaSessions}
         forecast={forecast}
+        dockTheme={normalizeDockTheme(settings.dockTheme)}
+        dockWidgets={normalizeDockWidgets(settings.dockWidgets)}
+        locale={resolveLocale(settings.language, osLocale)}
         isLightTheme={isLightTheme}
         accentColor={settings.accentColor}
         standaloneWindow={true}
         onNotify={showToast}
+        onUpdateDockTheme={(th) => updateSettings({ dockTheme: th })}
+        onUpdateDockWidgets={(ws) => updateSettings({ dockWidgets: ws })}
       />
     );
   }
@@ -2300,6 +2342,7 @@ export default function App() {
       !voiceRecording &&
       !screenRecording &&
       !commandOpen &&
+      !allWidgetsOpen &&
       !settingsOpen &&
       !overlayMode &&
       !wallpaperOpen
@@ -2633,11 +2676,16 @@ export default function App() {
         <BottomDock
           shortcuts={shortcuts}
           controls={controls}
+          audio={audio}
           notes={notes}
           timer={timer}
           metrics={metrics}
           media={media}
+          mediaSessions={mediaSessions}
           forecast={forecast}
+          dockTheme={normalizeDockTheme(settings.dockTheme)}
+          dockWidgets={normalizeDockWidgets(settings.dockWidgets)}
+          locale={locale}
           isLightTheme={isLightTheme}
           accentColor={settings.accentColor}
           onNotify={showToast}
@@ -2646,13 +2694,27 @@ export default function App() {
             setExpanded(true);
             setActiveTab(tab);
           }}
+          onOpenCommandBar={() => {
+            setIslandHidden(false);
+            setCommandOpen(true);
+          }}
+          onOpenAllWidgets={() => {
+            setIslandHidden(false);
+            setAllWidgetsOpen(true);
+          }}
           onTimerToggle={handleToggleTimer}
           onTimerReset={handleResetTimer}
           onToggleWifi={() => updateControls({ wifiEnabled: !controls.wifiEnabled })}
           onToggleBluetooth={() => updateControls({ bluetoothEnabled: !controls.bluetoothEnabled })}
+          onConnectWifi={handleConnectWifi}
+          onConnectBluetoothDevice={handleConnectBluetoothDevice}
           onMediaPlayPause={() =>
             setMedia((prev) => ({ ...prev, isPlaying: !prev.isPlaying }))
           }
+          onMediaSwitchOrNext={() => showToast('Переключён медиа-источник')}
+          onUpdateAudio={updateAudio}
+          onUpdateDockTheme={(th) => updateSettings({ dockTheme: th })}
+          onUpdateDockWidgets={(ws) => updateSettings({ dockWidgets: ws })}
         />
       )}
 
@@ -2833,6 +2895,30 @@ export default function App() {
         onClose={() => setWallpaperOpen(false)}
         onUpdateSettings={updateSettings}
         onNotify={showToast}
+      />
+
+      {/* LumaBar-style All Widgets Constructor Modal */}
+      <AllWidgetsModal
+        open={allWidgetsOpen}
+        dockTheme={normalizeDockTheme(settings.dockTheme)}
+        activeWidgets={normalizeDockWidgets(settings.dockWidgets)}
+        locale={locale}
+        t={t}
+        controls={controls}
+        audio={audio}
+        notes={notes}
+        timer={timer}
+        metrics={metrics}
+        media={media}
+        forecast={forecast}
+        accentColor={settings.accentColor}
+        onToggleWidget={(id) => {
+          const cur = normalizeDockWidgets(settings.dockWidgets);
+          updateSettings({ dockWidgets: toggleDockWidget(cur, id) });
+        }}
+        onResetWidgets={() => updateSettings({ dockWidgets: DEFAULT_DOCK_WIDGETS })}
+        onChangeDockTheme={(th) => updateSettings({ dockTheme: th })}
+        onClose={() => setAllWidgetsOpen(false)}
       />
 
       {/* Lazy Settings Window in Web Preview (in Tauri opens standalone native window) */}

@@ -266,6 +266,28 @@ export interface Translations {
     folderInputPlaceholder: string;
     openFolderBtn: string;
   };
+  dock: {
+    editWidgets: string;
+    allWidgets: string;
+    done: string;
+    themeLabel: string;
+    themes: {
+      midnight: string;
+      liquid: string;
+      white: string;
+    };
+    categories: {
+      all: string;
+      clocks: string;
+      productivity: string;
+      system: string;
+      media: string;
+    };
+    searchWidgets: string;
+    added: string;
+    add: string;
+    launcherTitle: string;
+  };
 }
 
 export const TRANSLATIONS: Record<LocaleCode, Translations> = {
@@ -556,6 +578,28 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       folderInputPlaceholder: 'Путь к папке с обоями...',
       openFolderBtn: 'Открыть',
     },
+    dock: {
+      editWidgets: 'Редактировать виджеты',
+      allWidgets: 'Все виджеты',
+      done: 'Готово',
+      themeLabel: 'Тема панели',
+      themes: {
+        midnight: 'Midnight / Black',
+        liquid: 'Liquid Glass',
+        white: 'White',
+      },
+      categories: {
+        all: 'Все виджеты',
+        clocks: 'Часы и прогресс',
+        productivity: 'Продуктивность',
+        system: 'Система',
+        media: 'Медиа и звук',
+      },
+      searchWidgets: 'Поиск виджетов...',
+      added: 'Добавлен',
+      add: 'Добавить',
+      launcherTitle: 'Программы и команды',
+    },
   },
   en: {
     tabs: {
@@ -843,6 +887,28 @@ export const TRANSLATIONS: Record<LocaleCode, Translations> = {
       close: 'Close',
       folderInputPlaceholder: 'Path to wallpapers folder...',
       openFolderBtn: 'Open',
+    },
+    dock: {
+      editWidgets: 'Edit Widgets',
+      allWidgets: 'All Widgets',
+      done: 'Done',
+      themeLabel: 'Dock theme',
+      themes: {
+        midnight: 'Midnight / Black',
+        liquid: 'Liquid Glass',
+        white: 'White',
+      },
+      categories: {
+        all: 'All Widgets',
+        clocks: 'Clocks',
+        productivity: 'Productivity',
+        system: 'System',
+        media: 'Media & Audio',
+      },
+      searchWidgets: 'Search widgets...',
+      added: 'Added',
+      add: 'Add',
+      launcherTitle: 'Apps & Commands',
     },
   },
 };
