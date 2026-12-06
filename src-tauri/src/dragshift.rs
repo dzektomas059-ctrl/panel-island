@@ -880,6 +880,17 @@ fn write_image_preserving_format(
     match fmt {
         ImageFormat::Jpeg => write_jpeg_file(img, out_path, jpeg_quality),
         ImageFormat::Png => write_png_best(img, out_path),
+        ImageFormat::Ico => {
+            let (w, h) = img.dimensions();
+            if w > 256 || h > 256 {
+                img.resize(256, 256, FilterType::Lanczos3)
+                    .save_with_format(out_path, fmt)
+                    .map_err(|e| e.to_string())
+            } else {
+                img.save_with_format(out_path, fmt)
+                    .map_err(|e| e.to_string())
+            }
+        }
         _ => img.save_with_format(out_path, fmt).map_err(|e| e.to_string()),
     }
 }

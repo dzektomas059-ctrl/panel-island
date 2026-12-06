@@ -30,6 +30,7 @@ import {
   applyAudioSessionPatch,
   applyControlsOptimisticPatch,
   applySettingsPatch,
+  buildDragShiftPreviewResult,
   computeDockTimerRemaining,
   computeIslandHitAndPull,
   DEFAULT_DOCK_WIDGETS,
@@ -67,6 +68,7 @@ import { WallpaperOverlay } from './components/WallpaperOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { BottomDock } from './components/BottomDock';
 import { AllWidgetsModal } from './components/dock/AllWidgetsModal';
+import { DragShiftOverlay } from './components/DragShiftOverlay';
 
 const DEFAULT_MEDIA: MediaTrackState = {
   id: 'track-idle',
@@ -278,6 +280,7 @@ export default function App() {
   const [allWidgetsOpen, setAllWidgetsOpen] = useState(false);
   const [overlayMode, setOverlayMode] = useState<SelectionOverlayMode | null>(null);
   const [wallpaperOpen, setWallpaperOpen] = useState(false);
+  const [dragshiftPreviewOpen, setDragshiftPreviewOpen] = useState(false);
 
   const [settings, setSettings] = useState<IslandSettings | null>(null);
   const [controls, setControls] = useState<SystemControlsState | null>(null);
@@ -1786,7 +1789,7 @@ export default function App() {
             pushLiveCard({
               type: 'dragshift_done',
               title: res.outputName,
-              subtitle: `${res.actionLabel} · ${countPrefix}${sizeDelta}`,
+              subtitle: `Готово · ${res.actionLabel} · ${countPrefix}${sizeDelta}`,
               accentColor: '#22C55E',
               actionLabel: 'Открыть',
               secondaryLabel: 'В папку',
@@ -1976,6 +1979,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (isSettingsWindow) {
           bridge.closeLazySettingsWindow().catch(() => {});
+        } else if (dragshiftPreviewOpen) {
+          setDragshiftPreviewOpen(false);
         } else if (allWidgetsOpen) {
           setAllWidgetsOpen(false);
         } else if (wallpaperOpen) {
@@ -1999,6 +2004,21 @@ export default function App() {
       const typingInInput =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
+      if (
+        !isTauri &&
+        !typingInInput &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        e.code === 'KeyD'
+      ) {
+        e.preventDefault();
+        setExpanded(false);
+        setDragshiftPreviewOpen((prev) => !prev);
+        return;
+      }
+
       for (const hk of settings.hotkeys) {
         if (matchesShortcut(e, hk.keys)) {
           if (typingInInput && hk.id !== 'command_bar' && hk.id !== 'toggle_island') continue;
@@ -2012,7 +2032,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [commandOpen, dispatchActionById, expanded, isAuxiliaryWindow, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen, wallpaperOpen]);
+  }, [allWidgetsOpen, commandOpen, dispatchActionById, dragshiftPreviewOpen, expanded, isAuxiliaryWindow, isSettingsWindow, isTauri, overlayMode, pinned, settings, settingsOpen, taskMgrData, wallpaperOpen]);
 
   const activePillState = useMemo(
     () =>
@@ -2147,18 +2167,26 @@ export default function App() {
               });
           }
         } else if (actionKey === 'folder' || secondary) {
-          bridge.revealInFolder(outputPath || undefined, folderPath).catch((err) => {
-            showToast(err instanceof Error ? err.message : 'Не удалось открыть папку');
-          });
+          if (!isTauri) {
+            showToast(`Папка (превью): ${folderPath || outputPath}`);
+          } else {
+            bridge.revealInFolder(outputPath || undefined, folderPath).catch((err) => {
+              showToast(err instanceof Error ? err.message : 'Не удалось открыть папку');
+            });
+          }
         } else if (outputPath) {
-          bridge.dragshiftOpenFile(outputPath).catch((err) => {
-            showToast(err instanceof Error ? err.message : 'Не удалось открыть файл');
-          });
+          if (!isTauri) {
+            showToast(`Открытие «${card.title}» доступно в Windows .exe`);
+          } else {
+            bridge.dragshiftOpenFile(outputPath).catch((err) => {
+              showToast(err instanceof Error ? err.message : 'Не удалось открыть файл');
+            });
+          }
         }
       }
       setActiveCard(null);
     },
-    [showToast]
+    [isTauri, showToast]
   );
 
   const handleFilesDropped = useCallback(async (files: FileList) => {
@@ -2484,6 +2512,14 @@ export default function App() {
                     onToggleScreenRecord={toggleScreenRecord}
                     screenRecording={screenRecording}
                     onOpenCommandBar={() => setCommandOpen(true)}
+                    onOpenDragShiftPreview={
+                      !isTauri
+                        ? () => {
+                            setExpanded(false);
+                            setDragshiftPreviewOpen(true);
+                          }
+                        : undefined
+                    }
                     onAddShortcut={async (sc) => {
                       try {
                         const created = await bridge.addShortcut(sc);
@@ -2946,6 +2982,33 @@ export default function App() {
             showToast('Island свёрнут в трей');
           }}
           onNotify={showToast}
+        />
+      )}
+      {/* Web Preview DragShift Radial Wheel (Shift+D or Quick Actions) */}
+      {!isTauri && (
+        <DragShiftOverlay
+          previewOpen={dragshiftPreviewOpen}
+          onPreviewClose={() => setDragshiftPreviewOpen(false)}
+          onPreviewExecute={(action, files, fileSizes) => {
+            const res = buildDragShiftPreviewResult(action, files, fileSizes);
+            const sizeDelta = formatFileSizeDelta(res.beforeBytes, res.afterBytes);
+            const countPrefix = res.inputCount > 1 ? `${res.inputCount} ф. · ` : '';
+            pushLiveCard({
+              type: 'dragshift_done',
+              title: res.outputName,
+              subtitle: `Готово · ${res.actionLabel} · ${countPrefix}${sizeDelta}`,
+              accentColor: '#22C55E',
+              actionLabel: 'Открыть',
+              secondaryLabel: 'В папку',
+              payload: {
+                outputPath: res.outputPath,
+                folderPath: res.folderPath,
+                createdPaths: res.createdPaths,
+              },
+            });
+            setReaction('done');
+            window.setTimeout(() => setReaction('idle'), 1600);
+          }}
         />
       )}
     </div>

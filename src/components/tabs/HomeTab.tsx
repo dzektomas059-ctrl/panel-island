@@ -34,6 +34,7 @@ import {
   RefreshCw,
   X,
   Loader2,
+  Wand2,
 } from 'lucide-react';
 import type {
   AudioState,
@@ -67,6 +68,7 @@ interface HomeTabProps {
   onToggleScreenRecord: () => void;
   screenRecording: boolean;
   onOpenCommandBar: () => void;
+  onOpenDragShiftPreview?: () => void;
   onAddShortcut: (sc: Omit<LauncherShortcut, 'id'>) => Promise<void> | void;
   onDeleteShortcut: (id: string) => Promise<void> | void;
 }
@@ -169,6 +171,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onToggleScreenRecord,
   screenRecording,
   onOpenCommandBar,
+  onOpenDragShiftPreview,
   onAddShortcut,
   onDeleteShortcut,
 }) => {
@@ -706,6 +709,22 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 </button>
               );
             })}
+            {onOpenDragShiftPreview && (
+              <button
+                type="button"
+                data-testid="home-dragshift-preview-btn"
+                onClick={onOpenDragShiftPreview}
+                className={`${tileSurface} col-span-2 rounded-[14px] px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Wand2 className="w-3.5 h-3.5 shrink-0 text-[#6E87FF]" />
+                  <span className="text-[12px] font-medium truncate">DragShift (Превью колеса)</span>
+                </span>
+                <span className="text-[10.5px] font-mono-tabular px-1.5 py-0.5 rounded-md bg-white/8 text-[#9AA4B8] shrink-0">
+                  Shift+D
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>

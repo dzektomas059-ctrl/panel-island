@@ -8,6 +8,7 @@ import type {
   DragShiftActionId,
   DragShiftFileCategory,
   DragShiftPage,
+  DragShiftResultPayload,
   DragShiftSectorSpec,
   HotkeyBinding,
   InstalledAppItem,
@@ -867,6 +868,95 @@ export function formatFileSizeDelta(beforeBytes: number, afterBytes: number): st
     }
   }
   return `${beforeStr} → ${afterStr}`;
+}
+
+export function buildDragShiftPreviewResult(
+  action: DragShiftActionId,
+  files: string[],
+  fileSizes?: number[]
+): DragShiftResultPayload {
+  const cleanFiles = files.map((f) => f.trim()).filter(Boolean);
+  const first = cleanFiles[0] || 'sample_image.png';
+  const baseName = first.split(/[\\/]/).pop() || 'sample_image.png';
+  const dot = baseName.lastIndexOf('.');
+  const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
+  const origExt = dot > 0 ? baseName.slice(dot + 1).toLowerCase() : 'png';
+
+  const defaultPerFile = action.startsWith('pdf_') ? 1_450_000 : 1_840_000;
+  const beforeBytes =
+    Array.isArray(fileSizes) && fileSizes.length > 0
+      ? Math.max(1024, fileSizes.reduce((acc, s) => acc + Math.max(0, s || 0), 0))
+      : Math.max(1, cleanFiles.length) * defaultPerFile;
+
+  const ratioMap: Record<DragShiftActionId, number> = {
+    to_jpg: 0.34,
+    to_png: 0.92,
+    to_webp: 0.24,
+    to_ico: 0.08,
+    compress: 0.31,
+    resize_50: 0.38,
+    resize_1920: 0.56,
+    strip_exif: 0.89,
+    images_to_pdf: 0.72,
+    pdf_merge: 0.95,
+    pdf_split: 1.0,
+    pdf_rotate_90: 1.0,
+  };
+  const afterBytes = Math.max(1024, Math.round(beforeBytes * (ratioMap[action] ?? 0.6)));
+
+  let outputName = `${stem}.${origExt}`;
+  switch (action) {
+    case 'to_jpg':
+      outputName = `${stem}.jpg`;
+      break;
+    case 'to_png':
+      outputName = `${stem}.png`;
+      break;
+    case 'to_webp':
+      outputName = `${stem}.webp`;
+      break;
+    case 'to_ico':
+      outputName = `${stem}.ico`;
+      break;
+    case 'compress':
+      outputName = `${stem}_compressed.${origExt === 'png' || origExt === 'webp' ? origExt : 'jpg'}`;
+      break;
+    case 'resize_50':
+      outputName = `${stem}_50pct.${origExt}`;
+      break;
+    case 'resize_1920':
+      outputName = `${stem}_1920px.${origExt}`;
+      break;
+    case 'strip_exif':
+      outputName = `${stem}_clean.${origExt}`;
+      break;
+    case 'images_to_pdf':
+      outputName = cleanFiles.length > 1 ? `${stem}_bundle.pdf` : `${stem}.pdf`;
+      break;
+    case 'pdf_merge':
+      outputName = `${stem}_merged.pdf`;
+      break;
+    case 'pdf_split':
+      outputName = `${Math.max(cleanFiles.length * 4, 4)} стр. в папке`;
+      break;
+    case 'pdf_rotate_90':
+      outputName = `${stem}_rotated.pdf`;
+      break;
+  }
+
+  const folderPath = 'C:\\Users\\Demo\\Desktop';
+  const outputPath = `${folderPath}\\${outputName}`;
+  return {
+    action,
+    actionLabel: getDragShiftActionLabel(action),
+    outputPath,
+    outputName,
+    createdPaths: [outputPath],
+    inputCount: Math.max(1, cleanFiles.length),
+    beforeBytes,
+    afterBytes,
+    folderPath,
+  };
 }
 
 export function extractNotePreview(folders: NoteFolder[]): {

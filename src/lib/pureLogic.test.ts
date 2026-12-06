@@ -38,6 +38,7 @@ import {
   hitTestRadialSector,
   formatBytesRu,
   formatFileSizeDelta,
+  buildDragShiftPreviewResult,
   extractNotePreview,
   computeDockTimerRemaining,
   formatDockDuration,
@@ -609,6 +610,18 @@ test('formatBytesRu and formatFileSizeDelta format Russian sizes and compression
   assert.equal(formatBytesRu(480 * 1024), '480 КБ');
   assert.equal(formatFileSizeDelta(2.4 * 1024 * 1024, 480 * 1024), '2.4 МБ → 480 КБ (−80%)');
   assert.equal(formatFileSizeDelta(100 * 1024, 120 * 1024), '100 КБ → 120 КБ');
+});
+
+test('buildDragShiftPreviewResult builds realistic output name and size delta for image and PDF actions', () => {
+  const compressed = buildDragShiftPreviewResult('compress', ['C:\\Demo\\photo.jpg'], [2_000_000]);
+  assert.equal(compressed.outputName, 'photo_compressed.jpg');
+  assert.equal(compressed.actionLabel, 'Сжатие');
+  assert.ok(compressed.afterBytes < compressed.beforeBytes);
+
+  const merged = buildDragShiftPreviewResult('pdf_merge', ['a.pdf', 'b.pdf'], [500_000, 700_000]);
+  assert.equal(merged.outputName, 'a_merged.pdf');
+  assert.equal(merged.inputCount, 2);
+  assert.equal(merged.beforeBytes, 1_200_000);
 });
 
 test('extractNotePreview picks open tasks or strips HTML content safely', () => {
